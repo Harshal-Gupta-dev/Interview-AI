@@ -1,6 +1,6 @@
 import { useContext } from "react";
 import { authContext } from "../auth.context";
-import { login, register, logout } from "../service/auth.api";
+import { login, register, logout, googleLogin } from "../service/auth.api";
 import { getApiErrorMessage } from "../../../lib/api";
 
 export const useAuth = () => {
@@ -43,6 +43,22 @@ export const useAuth = () => {
         }
     };
 
+    const handleGoogleLogin = async ({ credential }) => {
+        try {
+            const data = await googleLogin({ credential });
+            if (data?.user) {
+                setUser(data.user);
+                return { ok: true };
+            }
+            return { ok: false, message: "Invalid response from server." };
+        } catch (err) {
+            return {
+                ok: false,
+                message: getApiErrorMessage(err, "Google sign-in failed."),
+            };
+        }
+    };
+
     const handleLogout = async () => {
         try {
             await logout();
@@ -54,5 +70,5 @@ export const useAuth = () => {
         }
     };
 
-    return { user, loading, handleLogin, handleRegister, handleLogout };
+    return { user, loading, handleLogin, handleRegister, handleGoogleLogin, handleLogout };
 };

@@ -1,42 +1,131 @@
-// const path = require('path');
-// require('dotenv').config({ path: path.resolve(__dirname, '../../.env') });
 const { GoogleGenAI } = require("@google/genai")
-const e = require("express")
-const { z } = require("zod")
-const { zodToJsonSchema, jsonDescription } = require("zod-to-json-schema")
-const puppeteer = require("puppeteer");
-
-// const cleanKey = 
-//     ? process.env.GOOGLE_GEN_AI_KEY.replace(/[\r\n]/g, '').trim() 
-//     : "";
+const puppeteer = require("puppeteer")
 
 const ai = new GoogleGenAI({
     apiKey: process.env.GOOGLE_GEN_AI_KEY
 })
 
-const interviewReportSchema = z.object({
-    matchScore: z.number().describe("A score between 0 t0 100 indicating how well the candidate's  profile"),
-    technicalQuestion: z.array(z.object({
-        question: z.string().describe("The technical Question can be asked in the Interview"),
-        intention: z.string().describe(" The intention of interviewer behind asking this question"),
-        answer: z.string().describe("How to answer this question, what point to cover, what approach to follow")
-    })).describe("Technical Question that can be asked in the inteview along with there intention and there answer"),
-    behavioralQuestion: z.array(z.object({
-        question: z.string().describe("The technical Question can be asked in the Interview"),
-        intention: z.string().describe("The intention of interviewer behind asking this question"),
-        answer: z.string().describe("How to answer this question, what point to cover, what approach to follow")
-    })).describe("Technical Question that can be asked in the inteview along with there intention and there answer"),
-    skillGaps: z.array(z.object({
-        skill: z.string().describe("The skill which candidate is lacking"),
-        severity: z.enum(["low", "medium", "hard", "Low", "Medium", "Hard", "High"]).describe("The severity of skill gap")
-    })).describe("List of skill gaps in the candidate profile along with there severity"),
-    preparationPlan: z.array(z.object({
-        day: z.string().describe("the day number in the preparation plan start from day 1"),
-        focus: z.string().describe("The main focus of this day in the preparation plan, e.g data stucture, coding topic , project etc.."),
-        tasks: z.array(z.string()).describe("List of task to be done on this day to follow the preparaption plan ")
-    })).describe("A day-wise preparation plan for candidate to follow"),
-    title: z.string().describe("Give the appropriate title to the generated Reports")
-})
+const DEFAULT_MODEL_CHAIN = (process.env.GEMINI_MODEL_FALLBACKS
+    ? process.env.GEMINI_MODEL_FALLBACKS.split(",").map((m) => m.trim()).filter(Boolean)
+    : ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"])
+
+const TRANSIENT_ERROR_RE = /(429|500|502|503|504|high demand|overload|unavailable|resource_exhausted|rate limit|quota|timed? ?out|fetch failed|econnreset|socket hang up)/i
+
+function isTransientAiError(err) {
+    const status = Number(err?.status || err?.statusCode || err?.code || 0)
+    if ([429, 500, 502, 503, 504].includes(status)) return true
+    const text = `${err?.message || ""} ${err?.statusText || ""} ${err?.error?.message || ""} ${err?.error?.status || ""}`
+    return TRANSIENT_ERROR_RE.test(text)
+}
+
+function isNonRetryableAuthOrInputError(err) {
+    const status = Number(err?.status || err?.statusCode || err?.code || 0)
+    if ([400, 401, 403, 404].includes(status)) return true
+    const text = `${err?.message || ""}`
+    return /(api key not valid|invalid api key|permission_denied|unauthenticated)/i.test(text)
+}
+
+function sleep(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+function withTimeout(promise, timeoutMs, label) {
+    let timer = null
+    const timeoutPromise = new Promise((_, reject) => {
+        timer = setTimeout(() => {
+            const err = new Error(`${label} timed out after ${timeoutMs}ms`)
+            err.statusCode = 504
+            reject(err)
+        }, timeoutMs)
+    })
+    return Promise.race([promise, timeoutPromise]).finally(() => clearTimeout(timer))
+}
+
+function parseJsonResponse(response) {
+    const raw = typeof response?.text === "function" ? response.text() : response?.text
+    if (!raw || typeof raw !== "string") {
+        throw new Error("Empty response from AI model")
+    }
+    const cleaned = raw.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "")
+    return JSON.parse(cleaned)
+}
+
+/**
+ * Resilient Gemini caller with:
+ *  - Multi-model fallback chain (e.g. gemini-2.5-flash -> gemini-2.5-flash-lite -> gemini-2.0-flash)
+ *  - Bounded exponential backoff + jitter retries on 429/5xx/high-demand errors
+ *  - Per-attempt timeout so hung sockets never stall requests
+ *  - Fast-fail on non-retryable auth/input errors
+ *  - Optional thinkingBudget: 0 for low-latency Gemini 2.5 responses
+ */
+async function callGeminiWithFallback({
+    contents,
+    config = {},
+    timeoutMs = 25000,
+    models = DEFAULT_MODEL_CHAIN,
+    retriesPerModel = 1,
+    baseBackoffMs = 350,
+    disableThinking = true,
+    client = ai,
+}) {
+    let lastError = null
+
+    for (let mIdx = 0; mIdx < models.length; mIdx++) {
+        const model = models[mIdx]
+        const modelConfig = { ...config }
+
+        // thinkingConfig cuts latency on Gemini 2.5 models; skip on older 2.0 models to avoid 400
+        if (disableThinking && model.startsWith("gemini-2.5") && !modelConfig.thinkingConfig) {
+            modelConfig.thinkingConfig = { thinkingBudget: 0 }
+        }
+
+        for (let attempt = 0; attempt <= retriesPerModel; attempt++) {
+            try {
+                const response = await withTimeout(
+                    client.models.generateContent({
+                        model,
+                        contents,
+                        config: modelConfig,
+                    }),
+                    timeoutMs,
+                    `Gemini (${model})`
+                )
+                return { response, model }
+            } catch (err) {
+                lastError = err
+
+                // Fail fast on bad request / invalid API key (unless 404 model-not-found during fallback)
+                const status = Number(err?.status || err?.statusCode || 0)
+                if (status === 404 && mIdx < models.length - 1) {
+                    console.warn(`Gemini model "${model}" unavailable (404). Falling back...`)
+                    break
+                }
+                if (isNonRetryableAuthOrInputError(err) && status !== 404) {
+                    throw err
+                }
+                if (!isTransientAiError(err)) {
+                    throw err
+                }
+
+                const hasMoreRetries = attempt < retriesPerModel
+                const hasMoreModels = mIdx < models.length - 1
+                if (hasMoreRetries) {
+                    const jitter = Math.floor(Math.random() * 150)
+                    const delay = baseBackoffMs * Math.pow(2, attempt) + jitter
+                    console.warn(`Gemini "${model}" transient error (attempt ${attempt + 1}). Retrying in ${delay}ms...`)
+                    await sleep(delay)
+                } else if (hasMoreModels) {
+                    console.warn(`Gemini "${model}" overloaded. Switching to fallback "${models[mIdx + 1]}"...`)
+                }
+            }
+        }
+    }
+
+    const busyErr = new Error("AI service is experiencing high demand right now. Please try again in a few seconds.")
+    busyErr.statusCode = 503
+    busyErr.cause = lastError
+    throw busyErr
+}
 
 async function generateInterviewReport({ resume, selfDescription, jobDescription }) {
     const prompt = ` Generate the interview report for a candidate with the following details:
@@ -108,20 +197,19 @@ async function generateInterviewReport({ resume, selfDescription, jobDescription
             }
         },
         required: ["title", "matchScore", "technicalQuestion", "behavioralQuestion", "skillGaps", "preparationPlan"]
-    };
+    }
 
-    const respone = await ai.models.generateContent({
-        model: "gemini-2.5-flash",
-        // model: "gemini-3.5-flash",
-        // model: "gemini-3.1-pro-preview"
+    const { response } = await callGeminiWithFallback({
         contents: prompt,
+        timeoutMs: 45000,
+        disableThinking: true,
         config: {
             systemInstruction: "You are a strict backend data processor. You must analyze the data inputs and strictly output your observations matching the keys in the responseSchema structure precisely.",
             responseMimeType: "application/json",
             responseSchema: nativeGeminiSchema
         }
     })
-    return JSON.parse(respone.text)
+    return parseJsonResponse(response)
 }
 
 
@@ -141,9 +229,16 @@ async function generatePdffromHtml(jsonContent) {
 
 
 async function generateResumePdf({ resume, selfDescription, jobDescription }) {
-    const resumePdfSchema = z.object({
-        html: z.string().describe("Generate a resume in html format that can used to generate pdf via puppeteer package")
-    });
+    const resumePdfNativeSchema = {
+        type: "OBJECT",
+        properties: {
+            html: {
+                type: "STRING",
+                description: "Self-contained HTML document for the resume rendered to PDF via Puppeteer"
+            }
+        },
+        required: ["html"]
+    }
 
     const prompt = `You are an expert resume designer. Your task is to generate a highly professional, modern, and beautiful resume in raw HTML format based on the candidate's data.
 
@@ -190,27 +285,19 @@ OUTPUT FORMAT REQUIREMENTS:
 The response MUST be a strict, valid JSON object following the provided schema. The "html" string field must contain a fully self-contained HTML document containing the \`<html>\`, \`<head>\`, \`<style>\`, and \`<body>\` structures. Do not add markdown backticks (\`\`\`html) inside the JSON string block value. Only return valid JSON text.
 `;
 
-    // 🟢 FIXED: Wrap in a try/catch for safety
-    try {
-        const response = await ai.models.generateContent({
-            model: "gemini-3.5-flash",
-            contents: prompt,
-            config: {
-                responseMimeType: "application/json",
-                responseSchema: zodToJsonSchema(resumePdfSchema)
-            }
-        });
+    const { response } = await callGeminiWithFallback({
+        contents: prompt,
+        timeoutMs: 45000,
+        disableThinking: true,
+        config: {
+            responseMimeType: "application/json",
+            responseSchema: resumePdfNativeSchema
+        }
+    })
 
-        const responseText = typeof response.text === 'function' ? response.text() : response.text;
-        const jsonContent = JSON.parse(responseText);
-        const pdfBuffer = await generatePdffromHtml(jsonContent.html);
-
-        return pdfBuffer;
-
-    } catch (error) {
-
-        throw error;
-    }
+    const jsonContent = parseJsonResponse(response)
+    const pdfBuffer = await generatePdffromHtml(jsonContent.html)
+    return pdfBuffer
 }
 
 
@@ -242,18 +329,18 @@ Return a brief welcoming greeting (1-2 sentences) and a clear, concise first int
         required: ["greeting", "firstQuestion"]
     };
 
-    const response = await ai.models.generateContent({
-        model: "gemini-2.5-flash",
+    const { response } = await callGeminiWithFallback({
         contents: prompt,
+        timeoutMs: 25000,
+        disableThinking: true,
         config: {
             systemInstruction: "You are an encouraging yet rigorous senior interviewer conducting a realistic text-chat mock interview. Keep responses concise and natural.",
             responseMimeType: "application/json",
             responseSchema: schema
         }
-    });
+    })
 
-    const responseText = typeof response.text === "function" ? response.text() : response.text;
-    return JSON.parse(responseText);
+    return parseJsonResponse(response)
 }
 
 async function evaluateMockAnswer({ title, difficulty, focus, skillGaps = [], history = [], currentQuestion, candidateAnswer, nextQuestionNumber, totalQuestions, isLastQuestion }) {
@@ -295,20 +382,27 @@ ${isLastQuestion
         required: ["score", "strengths", "improvements", "sampleAnswer", "nextQuestion", "closingSummary"]
     };
 
-    const response = await ai.models.generateContent({
-        model: "gemini-2.5-flash",
+    const { response } = await callGeminiWithFallback({
         contents: prompt,
+        timeoutMs: 25000,
+        disableThinking: true,
         config: {
             systemInstruction: "You are a fair, sharp senior technical interviewer. Evaluate accurately without inflating weak answers.",
             responseMimeType: "application/json",
             responseSchema: schema
         }
-    });
+    })
 
-    const responseText = typeof response.text === "function" ? response.text() : response.text;
-    const parsed = JSON.parse(responseText);
-    parsed.score = Math.max(0, Math.min(10, Math.round(Number(parsed.score) || 0)));
-    return parsed;
+    const parsed = parseJsonResponse(response)
+    parsed.score = Math.max(0, Math.min(10, Math.round(Number(parsed.score) || 0)))
+    return parsed
 }
 
-module.exports = { generateInterviewReport, generateResumePdf, startMockInterview, evaluateMockAnswer }
+module.exports = {
+    generateInterviewReport,
+    generateResumePdf,
+    startMockInterview,
+    evaluateMockAnswer,
+    callGeminiWithFallback,
+    parseJsonResponse,
+}

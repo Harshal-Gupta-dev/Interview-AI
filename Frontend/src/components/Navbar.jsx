@@ -41,9 +41,18 @@ export default function Navbar({ rightSlot = null }) {
                     {user && (
                         <>
                             <div className="hidden sm:flex items-center gap-2 pl-2 pr-3 py-1 rounded-full bg-slate-900/90 border border-slate-800">
-                                <span className="w-6 h-6 rounded-full bg-indigo-500/20 text-indigo-300 border border-indigo-400/30 flex items-center justify-center text-[11px] font-bold">
-                                    {initial}
-                                </span>
+                                {user.avatar ? (
+                                    <img
+                                        src={user.avatar}
+                                        alt={user.username}
+                                        referrerPolicy="no-referrer"
+                                        className="w-6 h-6 rounded-full object-cover border border-indigo-400/30"
+                                    />
+                                ) : (
+                                    <span className="w-6 h-6 rounded-full bg-indigo-500/20 text-indigo-300 border border-indigo-400/30 flex items-center justify-center text-[11px] font-bold">
+                                        {initial}
+                                    </span>
+                                )}
                                 <span className="text-xs font-medium text-slate-300 max-w-[120px] truncate">
                                     {user.username}
                                 </span>

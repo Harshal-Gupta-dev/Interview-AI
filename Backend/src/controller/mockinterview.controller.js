@@ -82,9 +82,10 @@ async function startMockInterviewController(req, res) {
             session,
         })
     } catch (error) {
+        const status = error.statusCode || 500
         console.error("Start mock interview error:", error.message)
-        return res.status(500).json({
-            message: "Failed to start mock interview",
+        return res.status(status).json({
+            message: status === 503 ? error.message : "Failed to start mock interview",
             error: error.message,
         })
     }
@@ -242,9 +243,10 @@ async function submitMockAnswerController(req, res) {
             isCompleted: isLastQuestion,
         })
     } catch (error) {
+        const status = error.statusCode || 500
         console.error("Submit mock answer error:", error.message)
-        return res.status(500).json({
-            message: "Failed to evaluate answer",
+        return res.status(status).json({
+            message: status === 503 ? error.message : "Failed to evaluate answer",
             error: error.message,
         })
     }

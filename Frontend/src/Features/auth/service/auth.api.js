@@ -17,6 +17,13 @@ export async function login({ email, password }) {
     return response.data;
 }
 
+export async function googleLogin({ credential }) {
+    const response = await apiClient.post("/api/auth/google", {
+        credential,
+    });
+    return response.data;
+}
+
 export async function logout() {
     const response = await apiClient.get("/api/auth/logout");
     return response.data;

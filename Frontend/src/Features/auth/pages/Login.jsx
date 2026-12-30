@@ -1,9 +1,10 @@
 import { useState } from "react";
 import { Link, Navigate, useNavigate } from "react-router";
+import GoogleSignInButton from "../../../components/GoogleSignInButton";
 import { useAuth } from "../Hooks/useAuth";
 
 function Login() {
-    const { user, loading, handleLogin } = useAuth();
+    const { user, loading, handleLogin, handleGoogleLogin } = useAuth();
     const navigate = useNavigate();
 
     const [email, setEmail] = useState("");
@@ -27,6 +28,19 @@ function Login() {
             navigate("/", { replace: true });
         } else {
             setError(result.message || "Invalid credentials. Please try again.");
+        }
+    };
+
+    const onGoogleCredential = async (credential) => {
+        setError("");
+        setSubmitting(true);
+        const result = await handleGoogleLogin({ credential });
+        setSubmitting(false);
+
+        if (result.ok) {
+            navigate("/", { replace: true });
+        } else {
+            setError(result.message || "Google sign-in failed. Please try again.");
         }
     };
 
@@ -130,7 +144,22 @@ function Login() {
                         </button>
                     </form>
 
-                    <p className="text-center text-xs text-slate-400 pt-5 mt-6 border-t border-slate-800/70">
+                    <div className="relative flex items-center my-5">
+                        <div className="flex-grow border-t border-slate-800/80" />
+                        <span className="px-3 text-[10px] font-mono uppercase tracking-widest text-slate-500">
+                            or continue with
+                        </span>
+                        <div className="flex-grow border-t border-slate-800/80" />
+                    </div>
+
+                    <GoogleSignInButton
+                        onCredential={onGoogleCredential}
+                        onError={(msg) => setError(msg)}
+                        disabled={submitting}
+                        text="continue_with"
+                    />
+
+                    <p className="text-center text-xs text-slate-400 pt-5 mt-5 border-t border-slate-800/70">
                         Don&apos;t have an account?{" "}
                         <Link
                             to="/register"

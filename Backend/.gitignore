@@ -1,3 +1,7 @@
 node_modules/
 .env
 dist/
+benchmarks/
+reports/
+scripts/
+PERFORMANCE_REPORT.md

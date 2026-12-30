@@ -57,9 +57,10 @@ async function interviewReportController(req, res) {
             interviewReport
         })
     } catch (error) {
+        const status = error.statusCode || 500
         console.error("Error generating interview report:", error.message)
-        return res.status(500).json({
-            message: "Failed to generate interview report",
+        return res.status(status).json({
+            message: status === 503 ? error.message : "Failed to generate interview report",
             error: error.message
         })
     }
@@ -180,10 +181,11 @@ async function generateResumePdfController(req, res) {
 
         return res.send(pdfBuffer)
     } catch (error) {
+        const status = error.statusCode || 500
         console.error("Backend PDF Error:", error.message);
-        return res.status(500).json({
+        return res.status(status).json({
             success: false,
-            message: "Failed to generate PDF",
+            message: status === 503 ? error.message : "Failed to generate PDF",
             error: error.message
         });
     }

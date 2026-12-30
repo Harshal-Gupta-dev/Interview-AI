@@ -18,6 +18,13 @@ userRouter.post('/register',userAuthController.userRegisterController)
 userRouter.post('/login',userAuthController.userLoginController)
 
 /**
+ * @route POST api/auth/google
+ * @description Sign in or sign up using Google OAuth 2.0 ID token
+ * @access public
+ */
+userRouter.post('/google',userAuthController.googleAuthController)
+
+/**
  * @route GET api/auth/logout 
  * @description Logout existing user
  * @access public
