@@ -1,116 +1,186 @@
-import { useContext, useEffect } from "react";
+import { useCallback, useContext } from "react";
+import axios from "axios";
 import { interviewContext } from "../interview.context";
-import { generateInterviewReport, getAllInterviewReport, getInterviewReportbyId,generateResumePdf } from "../services/interview.api"
-
+import {
+    generateInterviewReport,
+    getAllInterviewReport,
+    getInterviewReportbyId,
+    generateResumePdf,
+} from "../services/interview.api";
+import { getApiErrorMessage } from "../../../lib/api";
 
 export const useInterview = () => {
-    const context = useContext(interviewContext)
+    const context = useContext(interviewContext);
 
     if (!context) {
         throw new Error("useInterview must be used inside an InterviewProvider");
     }
 
-    const { loading, setLoading, report, setReport, reports, setReports } = context
+    const {
+        loading,
+        setLoading,
+        loadingMore,
+        setLoadingMore,
+        report,
+        setReport,
+        reports,
+        setReports,
+        pagination,
+        setPagination,
+        reportsLoaded,
+        setReportsLoaded,
+        reportCacheRef,
+    } = context;
 
-    const generateReport = async ({ jobDescription, selfDescription, resumeFile }) => {
-        setLoading(true)
-        let response = null;
-        try {
-            response = await generateInterviewReport({ jobDescription, selfDescription, resumeFile })
-
-            
-            if (response) {
-                const serverData = response.data || response;
-                const finalReport = serverData.interviewReport || serverData;
-                setReport(finalReport);
+    const generateReport = useCallback(
+        async ({ jobDescription, selfDescription, resumeFile }) => {
+            setLoading(true);
+            try {
+                const response = await generateInterviewReport({
+                    jobDescription,
+                    selfDescription,
+                    resumeFile,
+                });
+                const finalReport = response?.interviewReport || response;
+                if (finalReport && finalReport._id) {
+                    reportCacheRef.current.set(finalReport._id, finalReport);
+                    setReport(finalReport);
+                    setReports((prev) => {
+                        const summary = {
+                            _id: finalReport._id,
+                            title: finalReport.title,
+                            matchScore: finalReport.matchScore,
+                            createdAt: finalReport.createdAt || new Date().toISOString(),
+                        };
+                        return [summary, ...prev.filter((r) => r._id !== finalReport._id)];
+                    });
+                    setPagination((prev) => ({ ...prev, total: (prev.total || 0) + 1 }));
+                    return { ok: true, report: finalReport };
+                }
+                return { ok: false, message: "Server returned an unexpected report format." };
+            } catch (err) {
+                return {
+                    ok: false,
+                    message: getApiErrorMessage(err, "Failed to generate interview report."),
+                };
+            } finally {
+                setLoading(false);
             }
-        } catch (err) {
-            console.log("Submission pipeline error:", err)
-        } finally {
-            setLoading(false)
-        }
-        return response ? (response.interviewReport || response.data?.interviewReport || response) : null;
-    }
+        },
+        [reportCacheRef, setLoading, setPagination, setReport, setReports]
+    );
 
+    const getReportbyId = useCallback(
+        async (interviewId, { signal, force = false } = {}) => {
+            if (!interviewId) return { ok: false, message: "Missing report ID." };
 
-    const getReportbyId = async (interviewId) => {
-        setLoading(true);
-        let response = null;
-        try {
-            response = await getInterviewReportbyId(interviewId);
-            if (response) {
-                // Check if it's an Axios wrapper, a nested key, or direct data
-                const cleanData = response.data || response;
-                const finalReport = cleanData.interviewReport || cleanData;
-                setReport(finalReport);
+            if (!force && reportCacheRef.current.has(interviewId)) {
+                const cached = reportCacheRef.current.get(interviewId);
+                setReport(cached);
+                return { ok: true, report: cached, cached: true };
             }
-        } catch (error) {
 
-        } finally {
-            setLoading(false);
-        }
-        return response;
-    };
-
-
-    const getAllReport = async () => {
-        setLoading(true);
-        
-
-        let response = null;
-        try {
-            response = await getAllInterviewReport();
-
-            if (response) {
-                // Unpeel the Axios network packet wrapper layer if present
-                const cleanData = response.data || response;
-                const finalReportsArray = cleanData.interviewReport || cleanData;
-                
-
-                if (Array.isArray(finalReportsArray)) {
-                    setReports(finalReportsArray);
+            setLoading(true);
+            setReport(null);
+            try {
+                const response = await getInterviewReportbyId(interviewId, signal);
+                const finalReport = response?.interviewReport || response;
+                if (finalReport) {
+                    reportCacheRef.current.set(interviewId, finalReport);
+                    setReport(finalReport);
+                    return { ok: true, report: finalReport, cached: false };
+                }
+                return { ok: false, message: "Report not found." };
+            } catch (err) {
+                if (axios.isCancel(err)) {
+                    return { ok: false, cancelled: true };
+                }
+                return {
+                    ok: false,
+                    message: getApiErrorMessage(err, "Failed to load interview report."),
+                };
+            } finally {
+                if (!signal?.aborted) {
+                    setLoading(false);
                 }
             }
-        } catch (error) {
-            console.error(error);
-            
-        } finally {
-            setLoading(false);
+        },
+        [reportCacheRef, setLoading, setReport]
+    );
+
+    const getAllReport = useCallback(
+        async ({ page = 1, limit = 12, append = false, signal } = {}) => {
+            if (append) {
+                setLoadingMore(true);
+            } else {
+                setLoading(true);
+            }
+            try {
+                const response = await getAllInterviewReport({ page, limit, signal });
+                const list = response?.interviewReport;
+                if (Array.isArray(list)) {
+                    setReports((prev) => {
+                        if (!append) return list;
+                        const seen = new Set(prev.map((item) => item._id));
+                        return [...prev, ...list.filter((item) => !seen.has(item._id))];
+                    });
+                }
+                if (response?.pagination) {
+                    setPagination(response.pagination);
+                }
+                setReportsLoaded(true);
+                return { ok: true, reports: list || [] };
+            } catch (err) {
+                if (axios.isCancel(err)) {
+                    return { ok: false, cancelled: true };
+                }
+                return {
+                    ok: false,
+                    message: getApiErrorMessage(err, "Could not load saved interview plans."),
+                };
+            } finally {
+                if (!signal?.aborted) {
+                    setLoading(false);
+                    setLoadingMore(false);
+                }
+            }
+        },
+        [setLoading, setLoadingMore, setPagination, setReports, setReportsLoaded]
+    );
+
+    const getResumePdf = useCallback(async (interviewReportId) => {
+        try {
+            const blobData = await generateResumePdf(interviewReportId);
+            const blob = new Blob([blobData], { type: "application/pdf" });
+            const url = window.URL.createObjectURL(blob);
+            const link = document.createElement("a");
+            link.href = url;
+            link.setAttribute("download", `resume_${interviewReportId}.pdf`);
+            document.body.appendChild(link);
+            link.click();
+            link.remove();
+            // Revoke object URL after browser initiates download to avoid memory leaks
+            setTimeout(() => window.URL.revokeObjectURL(url), 1000);
+            return { ok: true };
+        } catch (err) {
+            return {
+                ok: false,
+                message: getApiErrorMessage(err, "Failed to generate PDF resume."),
+            };
         }
-        return response;
-    };
+    }, []);
 
-
-    const getResumePdf = async(interviewReportId) => {
-        setLoading(true)
-        let response = null
-        try{
-           response= await generateResumePdf(interviewReportId)
-           const url = window.URL.createObjectURL(new Blob([response],{type:"application/pdf"}))
-           const link = document.createElement("a")
-           link.href=url
-           link.setAttribute("download",`resume_${interviewReportId}.pdf`)
-           document.body.appendChild(link)
-           link.click()
-        }catch(err){
-            console.log(err)
-        }finally{
-            setLoading(false)
-        }
-    }
-    
-
-    // 🟢 ALL state items are now cleanly returned to your UI components!
     return {
         loading,
+        loadingMore,
         report,
         reports,
-        setLoading,
+        pagination,
+        reportsLoaded,
         setReport,
-        setReports,
         generateReport,
         getReportbyId,
         getAllReport,
-        getResumePdf
-    }
-}
+        getResumePdf,
+    };
+};

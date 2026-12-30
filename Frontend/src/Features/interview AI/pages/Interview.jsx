@@ -1,318 +1,572 @@
-import React, { useState, useEffect } from 'react';
+import { useEffect, useMemo, useState } from "react";
+import { Link, useParams } from "react-router";
+import Navbar from "../../../components/Navbar";
 import { useInterview } from "../hooks/useinterview";
-import { useParams } from 'react-router'; 
+
+function getScoreMeta(score) {
+    if (score >= 80) return { color: "#10b981", textClass: "text-emerald-400", label: "Strong match for this role" };
+    if (score >= 60) return { color: "#f59e0b", textClass: "text-amber-400", label: "Good foundation, targeted prep recommended" };
+    return { color: "#f43f5e", textClass: "text-rose-400", label: "Significant skill gaps to address" };
+}
+
+function getSeverityStyle(severity) {
+    switch (severity?.toLowerCase()) {
+        case "high":
+        case "hard":
+        case "critical":
+            return "bg-rose-500/10 text-rose-300 border-rose-500/25";
+        case "medium":
+        case "moderate":
+            return "bg-amber-500/10 text-amber-300 border-amber-500/25";
+        case "low":
+        case "minor":
+            return "bg-emerald-500/10 text-emerald-300 border-emerald-500/25";
+        default:
+            return "bg-slate-500/10 text-slate-300 border-slate-500/25";
+    }
+}
+
+function ReportSkeleton() {
+    return (
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-8 grid grid-cols-1 lg:grid-cols-12 gap-6">
+            <div className="lg:col-span-3 space-y-3">
+                <div className="skeleton h-10 w-full rounded-xl" />
+                <div className="skeleton h-10 w-full rounded-xl" />
+                <div className="skeleton h-10 w-full rounded-xl" />
+            </div>
+            <div className="lg:col-span-6 space-y-4">
+                <div className="skeleton h-7 w-2/3 rounded-lg" />
+                <div className="skeleton h-28 w-full rounded-xl" />
+                <div className="skeleton h-20 w-full rounded-xl" />
+                <div className="skeleton h-20 w-full rounded-xl" />
+            </div>
+            <div className="lg:col-span-3 space-y-4">
+                <div className="skeleton h-44 w-full rounded-xl" />
+                <div className="skeleton h-16 w-full rounded-xl" />
+                <div className="skeleton h-16 w-full rounded-xl" />
+            </div>
+        </div>
+    );
+}
 
 export default function Interview() {
     const params = useParams();
-    const { report, getReportbyId, getResumePdf } = useInterview();
-
-    const [activeTab, setActiveTab] = useState('technical');
-    const [expandedIndex, setExpandedIndex] = useState(0);
-    const [pdfLoading, setPdfLoading] = useState(false);
-    const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false); // Mobile state tracker
-
     const targetId = params.interview;
+    return <InterviewView key={targetId} targetId={targetId} />;
+}
+
+function InterviewView({ targetId }) {
+    const { report, loading, getReportbyId, getResumePdf } = useInterview();
+
+    const [activeTab, setActiveTab] = useState("technical");
+    const [expandedSet, setExpandedSet] = useState(() => new Set([0]));
+    const [checkedTasks, setCheckedTasks] = useState(() => new Set());
+    const [severityFilter, setSeverityFilter] = useState("all");
+    const [copiedKey, setCopiedKey] = useState(null);
+    const [pdfLoading, setPdfLoading] = useState(false);
+    const [toastError, setToastError] = useState("");
+    const [loadError, setLoadError] = useState("");
 
     useEffect(() => {
-        if (targetId) {
-            getReportbyId(targetId);
-        }
-    }, [targetId]);
+        if (!targetId) return undefined;
+        const controller = new AbortController();
+
+        (async () => {
+            const res = await getReportbyId(targetId, { signal: controller.signal });
+            if (!res.ok && !res.cancelled) {
+                setLoadError(res.message || "Failed to load report.");
+            }
+        })();
+
+        return () => controller.abort();
+    }, [targetId, getReportbyId]);
 
     const handlePdfDownload = async () => {
-        if (!targetId) return;
+        if (!targetId || pdfLoading) return;
+        setToastError("");
         setPdfLoading(true);
+        const res = await getResumePdf(targetId);
+        setPdfLoading(false);
+        if (!res.ok) {
+            setToastError(res.message || "Could not generate resume PDF.");
+        }
+    };
+
+    const toggleExpand = (idx) => {
+        setExpandedSet((prev) => {
+            const next = new Set(prev);
+            if (next.has(idx)) next.delete(idx);
+            else next.add(idx);
+            return next;
+        });
+    };
+
+    const toggleTask = (key) => {
+        setCheckedTasks((prev) => {
+            const next = new Set(prev);
+            if (next.has(key)) next.delete(key);
+            else next.add(key);
+            return next;
+        });
+    };
+
+    const handleCopy = async (key, text) => {
         try {
-            await getResumePdf(targetId);
-        } catch (error) {
-            console.error("Download execution lifecycle crashed:", error);
-        } finally {
-            setPdfLoading(false);
+            await navigator.clipboard.writeText(text || "");
+            setCopiedKey(key);
+            setTimeout(() => setCopiedKey(null), 1600);
+        } catch {
+            // Clipboard unavailable in insecure contexts
         }
     };
 
-    const radius = 36;
+    const activeQuestions = useMemo(() => {
+        if (activeTab === "technical") return report?.technicalQuestion || [];
+        if (activeTab === "behavioral") return report?.behavioralQuestion || [];
+        return [];
+    }, [activeTab, report]);
+
+    const filteredGaps = useMemo(() => {
+        const gaps = report?.skillGaps || [];
+        if (severityFilter === "all") return gaps;
+        return gaps.filter((g) => {
+            const s = g.severity?.toLowerCase() || "";
+            if (severityFilter === "high") return ["high", "hard", "critical"].includes(s);
+            if (severityFilter === "medium") return ["medium", "moderate"].includes(s);
+            if (severityFilter === "low") return ["low", "minor"].includes(s);
+            return true;
+        });
+    }, [report, severityFilter]);
+
+    const totalTasks = useMemo(() => {
+        return (report?.preparationPlan || []).reduce((sum, day) => sum + (day.tasks?.length || 0), 0);
+    }, [report]);
+
+    const radius = 40;
     const circumference = 2 * Math.PI * radius;
-    const currentScore = report?.matchScore || 0;
+    const currentScore = Number(report?.matchScore) || 0;
     const strokeDashoffset = circumference - (currentScore / 100) * circumference;
+    const scoreMeta = getScoreMeta(currentScore);
 
-    const getSeverityStyle = (severity) => {
-        switch (severity?.toLowerCase()) {
-            case 'high': return 'bg-red-500/10 text-red-400 border-red-500/20';
-            case 'medium': return 'bg-amber-500/10 text-amber-400 border-amber-500/20';
-            case 'low': return 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20';
-            default: return 'bg-gray-500/10 text-gray-400 border-gray-500/20';
-        }
-    };
+    const tabs = [
+        { id: "technical", label: "Technical Drill", count: report?.technicalQuestion?.length || 0 },
+        { id: "behavioral", label: "Behavioral Drill", count: report?.behavioralQuestion?.length || 0 },
+        { id: "roadmap", label: "Prep Roadmap", count: report?.preparationPlan?.length || 0 },
+    ];
+
+    const expandAll = () => setExpandedSet(new Set(activeQuestions.map((_, i) => i)));
+    const collapseAll = () => setExpandedSet(new Set());
 
     return (
-        <div className="min-h-screen lg:h-screen w-screen bg-[#0d0e12] text-white flex flex-col lg:flex-row overflow-y-auto lg:overflow-hidden antialiased font-sans">
-            
+        <div className="app-backdrop min-h-screen flex flex-col text-slate-100">
+            <Navbar
+                rightSlot={
+                    <Link
+                        to="/"
+                        className="text-xs font-medium text-slate-300 hover:text-white bg-slate-900/80 hover:bg-slate-800 border border-slate-700/80 px-3 py-1.5 rounded-lg transition-colors"
+                    >
+                        ← Back
+                    </Link>
+                }
+            />
+
+            {/* PDF overlay */}
             {pdfLoading && (
-                <div className="fixed inset-0 bg-black/75 backdrop-blur-md z-50 flex flex-col items-center justify-center space-y-4 p-4">
-                    <div className="w-12 h-12 border-4 border-[#ec4899] border-t-transparent rounded-full animate-spin shadow-[0_0_15px_rgba(236,72,153,0.4)]"></div>
+                <div className="fixed inset-0 bg-slate-950/75 backdrop-blur-md z-50 flex flex-col items-center justify-center gap-4 p-4">
+                    <div className="w-12 h-12 rounded-full border-3 border-slate-700 border-t-indigo-400 border-r-teal-400 animate-spin" />
                     <div className="text-center space-y-1">
-                        <p className="text-white font-semibold text-sm sm:text-base tracking-wide animate-pulse">
-                            Compiling Premium PDF Layout...
+                        <p className="text-white font-semibold text-sm sm:text-base">
+                            Compiling ATS-Ready PDF Resume…
                         </p>
-                        <p className="text-gray-500 text-xs font-mono">
-                            Running headless formatting engines. Please hold on.
+                        <p className="text-slate-400 text-xs font-mono">
+                            Formatting layout with headless renderer
                         </p>
                     </div>
                 </div>
             )}
 
-            {/* 📱 MOBILE RESPONSIVE TOP NAV BAR (Hidden on Desktops) */}
-            <div className="lg:hidden w-full bg-[#111217] border-b border-gray-800/60 p-4 flex items-center justify-between sticky top-0 z-40">
-                <div className="text-xs font-bold text-gray-400 tracking-widest uppercase">Report View</div>
-                <div className="flex items-center space-x-2">
-                    <button 
-                        onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
-                        className="bg-[#1a1c23] border border-gray-800 text-xs px-3 py-2 rounded-lg text-gray-300 font-semibold active:scale-95 transition-all"
+            {toastError && (
+                <div className="max-w-7xl w-full mx-auto px-4 sm:px-6 pt-4">
+                    <div
+                        role="alert"
+                        className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-2.5 text-xs font-medium text-rose-300 flex items-center justify-between gap-3"
                     >
-                        {isMobileMenuOpen ? "Close Tabs ✕" : "Switch Tabs ☰"}
-                    </button>
-                    <button
-                        onClick={() => handlePdfDownload()}
-                        disabled={pdfLoading}
-                        className="p-2 bg-[#ec4899] disabled:bg-gray-800 rounded-lg text-white shadow-md active:scale-95 transition-all"
-                    >
-                        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="w-4 h-4">
-                            <path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z" />
-                            <polyline points="14 2 14 8 20 8" />
-                        </svg>
-                    </button>
-                </div>
-            </div>
-
-            {/* 🚀 1. LEFT SIDEBAR COLUMN: Navigation Options */}
-            <div className={`
-                ${isMobileMenuOpen ? 'flex' : 'hidden'} 
-                lg:flex w-full lg:w-64 bg-[#111217] border-b lg:border-b-0 lg:border-r border-gray-800/60 flex-col justify-between flex-shrink-0 sticky lg:relative top-[57px] lg:top-0 z-30 max-h-[calc(100vh-57px)] lg:max-h-full
-            `}>
-                <div className="p-4 lg:p-5 space-y-4 lg:space-y-6">
-                    <div className="hidden lg:block text-xs font-bold text-gray-500 tracking-widest uppercase px-2">Generated Report</div>
-                    <nav className="space-y-1.5 flex flex-col sm:flex-row lg:flex-col gap-1 sm:gap-0">
+                        <span>{toastError}</span>
                         <button
-                            onClick={() => { setActiveTab('technical'); setExpandedIndex(0); setIsMobileMenuOpen(false); }}
-                            className={`w-full flex items-center space-x-3 px-4 py-3 rounded-xl text-sm font-semibold tracking-wide transition-all duration-150 ${activeTab === 'technical' ? 'bg-pink-500/10 text-[#ec4899] border-l-4 lg:border-l-4 border-[#ec4899] lg:rounded-l-none' : 'text-gray-400 hover:text-gray-200 hover:bg-[#1a1c23]'}`}
+                            type="button"
+                            onClick={() => setToastError("")}
+                            className="hover:text-white cursor-pointer"
+                            aria-label="Dismiss"
                         >
-                            <span>{`</>`}</span>
-                            <span>Technical Drill</span>
-                        </button>
-                        <button
-                            onClick={() => { setActiveTab('behavioral'); setExpandedIndex(0); setIsMobileMenuOpen(false); }}
-                            className={`w-full flex items-center space-x-3 px-4 py-3 rounded-xl text-sm font-semibold tracking-wide transition-all duration-150 ${activeTab === 'behavioral' ? 'bg-pink-500/10 text-[#ec4899] border-l-4 lg:border-l-4 border-[#ec4899] lg:rounded-l-none' : 'text-gray-400 hover:text-gray-200 hover:bg-[#1a1c23]'}`}
-                        >
-                            <span>💬</span>
-                            <span>Behavioral Drill</span>
-                        </button>
-                        <button
-                            onClick={() => { setActiveTab('roadmap'); setExpandedIndex(0); setIsMobileMenuOpen(false); }}
-                            className={`w-full flex items-center space-x-3 px-4 py-3 rounded-xl text-sm font-semibold tracking-wide transition-all duration-150 ${activeTab === 'roadmap' ? 'bg-pink-500/10 text-[#ec4899] border-l-4 lg:border-l-4 border-[#ec4899] lg:rounded-l-none' : 'text-gray-400 hover:text-gray-200 hover:bg-[#1a1c23]'}`}
-                        >
-                            <span>📍</span>
-                            <span>Road Map</span>
-                        </button>
-                    </nav>
-                </div>
-                <div className="bg-[#111217] p-4 border-t border-gray-800/20 lg:block hidden">
-                    <div className="pb-2">
-                        <button
-                            onClick={() => handlePdfDownload()}
-                            disabled={pdfLoading}
-                            className="w-full flex items-center justify-center space-x-2.5 px-4 py-3 bg-[#ec4899] hover:bg-[#db2777] disabled:bg-gray-800 text-white text-sm font-semibold tracking-wide rounded-xl shadow-[0_4px_20px_rgba(236,72,153,0.15)] transition-all duration-150"
-                        >
-                            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="w-4 h-4 animate-pulse">
-                                <path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z" />
-                                <polyline points="14 2 14 8 20 8" />
-                                <path d="M9 15h6" />
-                                <path d="M9 11h3" />
-                            </svg>
-                            <span>Generate PDF</span>
+                            ✕
                         </button>
                     </div>
-                    <div className="pt-2 text-[11px] font-mono text-gray-600 text-center tracking-wide">
-                        Dashboard View v1.0
-                    </div>
                 </div>
-            </div>
+            )}
 
-            {/* 🚀 2. CENTER CONTENT COLUMN: Interactive Active Tab Render Space */}
-            <div className="flex-1 bg-[#0d0e12] p-4 sm:p-6 md:p-8 flex flex-col order-2 lg:order-1 overflow-y-auto h-full">
-                
-                {/* Dynamic Context Header View Title Blocks */}
-                <div className="mb-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                    <div>
-                        <h1 className="text-xl sm:text-2xl font-extrabold tracking-tight capitalize">
-                            {activeTab === 'technical' && "Technical Interview Drill"}
-                            {activeTab === 'behavioral' && "Behavioral Assessment"}
-                            {activeTab === 'roadmap' && "Personalized Preparation Road Map"}
-                        </h1>
-                        <p className="text-xs text-gray-400 mt-1 max-w-xl">
-                            {activeTab === 'technical' && `Review recommended engineering question modules tailored to matching gaps.`}
-                            {activeTab === 'behavioral' && `Transferable skill assessments checking core cross-functional performance.`}
-                            {activeTab === 'roadmap' && `Structured milestones engineered to accelerate target requirement mastery.`}
-                        </p>
-                    </div>
-                    <span className="self-start sm:self-center bg-[#14161d] border border-gray-800 text-[11px] px-3 py-1 font-mono text-gray-400 rounded-full whitespace-nowrap">
-                        {activeTab === 'technical' && `${report?.technicalQuestion?.length || 0} questions loaded`}
-                        {activeTab === 'behavioral' && `${report?.behavioralQuestion?.length || 0} modules loaded`}
-                        {activeTab === 'roadmap' && `${report?.preparationPlan?.length || 0} day sprint`}
-                    </span>
-                </div>
-
-                {/* Dynamic List Rendering Conditional Containers */}
-                <div className="space-y-4 flex-1">
-                    {/* TECHNICAL TAB RENDER LAYOUT */}
-                    {activeTab === 'technical' && report?.technicalQuestion?.map((q, idx) => (
-                        <div key={idx} className="bg-[#14161d] border border-gray-800/60 rounded-xl overflow-hidden transition-all duration-200">
+            {loadError ? (
+                <main className="flex-1 flex items-center justify-center px-4 py-16">
+                    <div className="max-w-md w-full rounded-2xl bg-[#0d1322] border border-slate-800 p-8 text-center space-y-4">
+                        <h1 className="text-lg font-bold text-white">Couldn&apos;t load this report</h1>
+                        <p className="text-xs text-slate-400">{loadError}</p>
+                        <div className="flex items-center justify-center gap-3 pt-2">
                             <button
-                                onClick={() => setExpandedIndex(expandedIndex === idx ? -1 : idx)}
-                                className="w-full text-left p-4 flex items-start justify-between space-x-3 hover:bg-[#1a1d26] transition-colors"
+                                type="button"
+                                onClick={() => {
+                                    setLoadError("");
+                                    getReportbyId(targetId, { force: true }).then((res) => {
+                                        if (!res.ok) setLoadError(res.message || "Failed to load report.");
+                                    });
+                                }}
+                                className="rounded-lg bg-indigo-500 hover:bg-indigo-400 px-4 py-2 text-xs font-semibold text-white cursor-pointer"
                             >
-                                <div className="flex items-start space-x-3">
-                                    <span className="text-xs font-bold tracking-wider font-mono text-[#ec4899] bg-pink-500/10 px-2 py-0.5 rounded mt-0.5 flex-shrink-0">Q{idx + 1}</span>
-                                    <span className="text-sm font-semibold text-gray-100 leading-relaxed">{q.question}</span>
-                                </div>
-                                <span className="text-gray-500 text-xs transform transition-transform duration-150 mt-1 flex-shrink-0">
-                                    {expandedIndex === idx ? '▲' : '▼'}
-                                </span>
+                                Retry
                             </button>
-
-                            {expandedIndex === idx && (
-                                <div className="p-4 bg-[#181a22] border-t border-gray-800/40 space-y-3.5 text-xs animate-fadeIn">
-                                    <div className="space-y-1">
-                                        <div className="text-[10px] font-bold uppercase tracking-widest text-indigo-400 font-mono">Intention</div>
-                                        <p className="text-gray-400 leading-relaxed font-medium">{q.intention}</p>
-                                    </div>
-                                    <div className="space-y-1">
-                                        <div className="text-[10px] font-bold uppercase tracking-widest text-emerald-400 font-mono"> Answer</div>
-                                        <p className="text-gray-300 leading-relaxed font-medium bg-[#13141a] border border-gray-800/60 rounded-lg p-3 overflow-x-auto">{q.answer}</p>
-                                    </div>
-                                </div>
-                            )}
-                        </div>
-                    ))}
-
-                    {/* BEHAVIORAL TAB RENDER LAYOUT */}
-                    {activeTab === 'behavioral' && report?.behavioralQuestion?.map((q, idx) => (
-                        <div key={idx} className="bg-[#14161d] border border-gray-800/60 rounded-xl overflow-hidden transition-all duration-200">
-                            <button
-                                onClick={() => setExpandedIndex(expandedIndex === idx ? -1 : idx)}
-                                className="w-full text-left p-4 flex items-start justify-between space-x-3 hover:bg-[#1a1d26] transition-colors"
+                            <Link
+                                to="/"
+                                className="rounded-lg bg-slate-800 hover:bg-slate-700 px-4 py-2 text-xs font-semibold text-slate-200"
                             >
-                                <div className="flex items-start space-x-3">
-                                    <span className="text-xs font-bold tracking-wider font-mono text-[#ec4899] bg-pink-500/10 px-2 py-0.5 rounded mt-0.5 flex-shrink-0">B{idx + 1}</span>
-                                    <span className="text-sm font-semibold text-gray-100 leading-relaxed">{q.question}</span>
-                                </div>
-                                <span className="text-gray-500 text-xs transform transition-transform duration-150 mt-1 flex-shrink-0">
-                                    {expandedIndex === idx ? '▲' : '▼'}
-                                </span>
-                            </button>
-
-                            {expandedIndex === idx && (
-                                <div className="p-4 bg-[#181a22] border-t border-gray-800/40 space-y-3.5 text-xs">
-                                    <div className="space-y-1">
-                                        <div className="text-[10px] font-bold uppercase tracking-widest text-indigo-400 font-mono">Intention</div>
-                                        <p className="text-gray-400 leading-relaxed font-medium">{q.intention}</p>
-                                    </div>
-                                    <div className="space-y-1">
-                                        <div className="text-[10px] font-bold uppercase tracking-widest text-emerald-400 font-mono"> Answer</div>
-                                        <p className="text-gray-300 leading-relaxed font-medium bg-[#13141a] border border-gray-800/60 rounded-lg p-3 overflow-x-auto">{q.answer}</p>
-                                    </div>
-                                </div>
-                            )}
-                        </div>
-                    ))}
-
-                    {/* ROADMAP TIMELINE PLAN RENDER LAYOUT */}
-                    {activeTab === 'roadmap' && report?.preparationPlan?.map((p, idx) => (
-                        <div key={idx} className="bg-[#14161d] border border-gray-800/60 rounded-xl p-4 sm:p-5 space-y-4 shadow-xl">
-                            <div className="flex flex-col sm:flex-row sm:items-center justify-between border-b border-gray-800/40 pb-3 gap-2">
-                                <div className="flex items-center space-x-3">
-                                    <span className="text-xs font-extrabold bg-[#ec4899] text-white px-2.5 py-1 rounded-md tracking-wide uppercase font-mono shadow-sm">{p.day}</span>
-                                    <h3 className="text-sm font-bold text-gray-200 tracking-wide">{p.focus}</h3>
-                                </div>
-                                <span className="text-[10px] text-gray-500 font-mono font-medium self-start sm:self-auto"> Sprint Module 0{idx + 1}</span>
-                            </div>
-                            <ul className="space-y-2.5">
-                                {p.tasks?.map((task, tIdx) => (
-                                    <li key={tIdx} className="flex items-start space-x-3 text-xs font-medium text-gray-400 leading-relaxed">
-                                        <span className="text-[#ec4899] mt-0.5 select-none flex-shrink-0">✔</span>
-                                        <span className="text-gray-300">{task}</span>
-                                    </li>
-                                ))}
-                            </ul>
-                        </div>
-                    ))}
-                </div>
-            </div>
-
-            {/* 🚀 3. RIGHT COLUMN: Static Evaluation Score and Skill Gaps Panel */}
-            <div className="w-full lg:w-80 bg-[#111217] border-t lg:border-t-0 lg:border-l border-gray-800/60 p-4 sm:p-6 flex flex-col space-y-6 flex-shrink-0 order-1 lg:order-2 h-auto lg:h-full lg:overflow-y-auto">
-                
-                {/* Match Score Gauge Card Wrapper */}
-                <div className="bg-[#14161d] border border-gray-800/60 rounded-xl p-5 flex flex-col items-center text-center shadow-lg">
-                    <div className="text-xs font-bold text-gray-400 tracking-wider uppercase mb-4 w-full text-left">Match Score</div>
-
-                    {/* Circular Progress Gauge */}
-                    <div className="relative flex items-center justify-center mb-3">
-                        <svg className="w-24 h-24 transform -rotate-90">
-                            <circle cx="48" cy="48" r={radius} stroke="#1a1d26" strokeWidth="6" fill="transparent" />
-                            <circle
-                                cx="48"
-                                cy="48"
-                                r={radius}
-                                stroke="#10b981"
-                                strokeWidth="6"
-                                fill="transparent"
-                                strokeDasharray={circumference}
-                                strokeDashoffset={strokeDashoffset}
-                                strokeLinecap="round"
-                                className="transition-all duration-500"
-                            />
-                        </svg>
-                        <div className="absolute text-xl font-extrabold font-mono text-white flex flex-col items-center">
-                            <span>{report?.matchScore || 0}%</span>
+                                Back to plans
+                            </Link>
                         </div>
                     </div>
-
-                    <p className="text-xs font-bold text-emerald-400 tracking-wide mt-1">
-                        Strong match for this role
-                    </p>
-                </div>
-
-                {/* Skill Gaps Metrics Feed Card */}
-                <div
-                    className="space-y-2.5 max-h-[40vh] lg:max-h-[55vh] overflow-y-auto pr-1"
-                    style={{
-                        scrollbarWidth: 'thin',
-                        scrollbarColor: '#374151 #111217',
-                    }}
-                >
-                    <style>{`
-                        .overflow-y-auto::-webkit-scrollbar { width: 6px !important; }
-                        .overflow-y-auto::-webkit-scrollbar-track { background: #111217 !important; }
-                        .overflow-y-auto::-webkit-scrollbar-thumb { background-color: rgba(156, 163, 175, 0.3) !important; border-radius: 9999px !important; }
-                        .overflow-y-auto::-webkit-scrollbar-thumb:hover { background-color: rgba(236, 72, 153, 0.4) !important; }
-                    `}</style>
-
-                    <div className="text-xs font-bold text-gray-400 tracking-wider uppercase mb-2">Skill Gaps</div>
-                    
-                    {report?.skillGaps?.map((gap, idx) => (
-                        <div key={idx} className="bg-[#14161d] border border-gray-800/40 rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 hover:border-gray-800 transition-all shadow-md">
-                            <div className="text-xs font-bold text-gray-200 leading-relaxed">
-                                {gap.skill}
-                            </div>
-                            <span className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded-md border tracking-wider uppercase self-start sm:self-auto ${getSeverityStyle(gap.severity)}`}>
-                                {gap.severity}
+                </main>
+            ) : loading || !report ? (
+                <ReportSkeleton />
+            ) : (
+                <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-8 animate-fade-in">
+                    {/* Report Title Header */}
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-6 mb-6 border-b border-slate-800/70">
+                        <div className="min-w-0">
+                            <span className="text-[11px] font-mono uppercase tracking-wider text-teal-300">
+                                Interview Blueprint
                             </span>
+                            <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-white mt-0.5 truncate">
+                                {report.title || "Custom Interview Report"}
+                            </h1>
                         </div>
-                    ))}
-                </div>
-            </div>
+                        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                            <Link
+                                to={`/interview/${targetId}/mock`}
+                                className="inline-flex items-center justify-center gap-2 rounded-xl bg-teal-500/15 hover:bg-teal-500/25 border border-teal-400/35 px-4 py-2.5 text-xs font-semibold text-teal-200 transition-all"
+                            >
+                                <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                    <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+                                </svg>
+                                <span>Start Mock Interview</span>
+                            </Link>
+                            <button
+                                type="button"
+                                onClick={handlePdfDownload}
+                                disabled={pdfLoading}
+                                className="inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-indigo-500 to-indigo-400 hover:from-indigo-400 hover:to-teal-400 px-4 py-2.5 text-xs font-semibold text-white shadow-lg shadow-indigo-500/20 transition-all cursor-pointer disabled:opacity-60"
+                            >
+                                <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                    <path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z" />
+                                    <polyline points="14 2 14 8 20 8" />
+                                    <path d="M12 18v-6" />
+                                    <path d="M9.5 15.5 12 18l2.5-2.5" />
+                                </svg>
+                                <span>Download Resume PDF</span>
+                            </button>
+                        </div>
+                    </div>
 
+                    {/* 3-Column Dashboard */}
+                    <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+                        {/* Left Rail: Navigation */}
+                        <aside className="lg:col-span-3 lg:sticky lg:top-20 space-y-4">
+                            <nav className="rounded-2xl bg-[#0d1322]/90 border border-slate-800/80 p-2.5 flex flex-row lg:flex-col gap-1.5 overflow-x-auto custom-scroll">
+                                {tabs.map((tab) => {
+                                    const active = activeTab === tab.id;
+                                    return (
+                                        <button
+                                            key={tab.id}
+                                            type="button"
+                                            onClick={() => {
+                                                setActiveTab(tab.id);
+                                                setExpandedSet(new Set([0]));
+                                            }}
+                                            className={`flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl text-xs font-semibold whitespace-nowrap transition-all cursor-pointer ${
+                                                active
+                                                    ? "bg-indigo-500/15 text-indigo-300 border border-indigo-400/30"
+                                                    : "text-slate-400 hover:text-slate-200 hover:bg-slate-800/50 border border-transparent"
+                                            }`}
+                                        >
+                                            <span>{tab.label}</span>
+                                            <span className={`font-mono text-[10px] px-1.5 py-0.5 rounded-md ${active ? "bg-indigo-500/20 text-indigo-200" : "bg-slate-800 text-slate-400"}`}>
+                                                {tab.count}
+                                            </span>
+                                        </button>
+                                    );
+                                })}
+                            </nav>
+
+                            {activeTab === "roadmap" && totalTasks > 0 && (
+                                <div className="rounded-2xl bg-[#0d1322]/90 border border-slate-800/80 p-4 space-y-2">
+                                    <div className="flex items-center justify-between text-xs">
+                                        <span className="font-semibold text-slate-300">Session Progress</span>
+                                        <span className="font-mono text-teal-300">
+                                            {checkedTasks.size}/{totalTasks}
+                                        </span>
+                                    </div>
+                                    <div className="h-2 rounded-full bg-slate-800 overflow-hidden">
+                                        <div
+                                            className="h-full bg-gradient-to-r from-indigo-500 to-teal-400 transition-all duration-300"
+                                            style={{ width: `${Math.round((checkedTasks.size / totalTasks) * 100)}%` }}
+                                        />
+                                    </div>
+                                </div>
+                            )}
+                        </aside>
+
+                        {/* Center: Active Tab Content */}
+                        <section className="lg:col-span-6 space-y-4">
+                            <div className="flex items-center justify-between gap-3">
+                                <div>
+                                    <h2 className="text-lg font-bold text-white">
+                                        {activeTab === "technical" && "Technical Questions"}
+                                        {activeTab === "behavioral" && "Behavioral Questions"}
+                                        {activeTab === "roadmap" && "Preparation Roadmap"}
+                                    </h2>
+                                    <p className="text-xs text-slate-400">
+                                        {activeTab === "technical" && "Targeted engineering questions with interviewer intent and model answers."}
+                                        {activeTab === "behavioral" && "Cross-functional scenarios tailored to this role."}
+                                        {activeTab === "roadmap" && "Check off tasks as you work through your sprint plan."}
+                                    </p>
+                                </div>
+
+                                {(activeTab === "technical" || activeTab === "behavioral") && activeQuestions.length > 0 && (
+                                    <div className="flex items-center gap-1.5 shrink-0">
+                                        <button
+                                            type="button"
+                                            onClick={expandAll}
+                                            className="text-[11px] font-medium text-slate-400 hover:text-indigo-300 px-2 py-1 rounded hover:bg-slate-800/60 transition-colors cursor-pointer"
+                                        >
+                                            Expand all
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={collapseAll}
+                                            className="text-[11px] font-medium text-slate-400 hover:text-slate-200 px-2 py-1 rounded hover:bg-slate-800/60 transition-colors cursor-pointer"
+                                        >
+                                            Collapse
+                                        </button>
+                                    </div>
+                                )}
+                            </div>
+
+                            {/* Questions List */}
+                            {(activeTab === "technical" || activeTab === "behavioral") && (
+                                <div className="space-y-3">
+                                    {activeQuestions.length === 0 ? (
+                                        <div className="rounded-xl border border-dashed border-slate-800 p-8 text-center text-xs text-slate-500">
+                                            No questions in this section.
+                                        </div>
+                                    ) : (
+                                        activeQuestions.map((q, idx) => {
+                                            const isOpen = expandedSet.has(idx);
+                                            const badge = activeTab === "technical" ? `Q${idx + 1}` : `B${idx + 1}`;
+                                            const copyId = `${activeTab}-${idx}`;
+                                            return (
+                                                <div
+                                                    key={copyId}
+                                                    className="rounded-xl bg-[#0d1322]/90 border border-slate-800/80 overflow-hidden transition-colors hover:border-slate-700"
+                                                >
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => toggleExpand(idx)}
+                                                        className="w-full text-left p-4 flex items-start justify-between gap-3 cursor-pointer"
+                                                    >
+                                                        <div className="flex items-start gap-3">
+                                                            <span className="font-mono text-[11px] font-bold text-indigo-300 bg-indigo-500/15 border border-indigo-400/20 px-2 py-0.5 rounded shrink-0 mt-0.5">
+                                                                {badge}
+                                                            </span>
+                                                            <span className="text-sm font-semibold text-slate-100 leading-relaxed">
+                                                                {q.question}
+                                                            </span>
+                                                        </div>
+                                                        <span className={`text-slate-400 text-xs mt-1 shrink-0 transition-transform duration-200 ${isOpen ? "rotate-180" : ""}`}>
+                                                            ▾
+                                                        </span>
+                                                    </button>
+
+                                                    {isOpen && (
+                                                        <div className="px-4 pb-4 pt-3 border-t border-slate-800/70 bg-[#0a101d]/60 space-y-4 text-xs animate-fade-in">
+                                                            <div className="space-y-1">
+                                                                <div className="text-[10px] font-mono font-bold uppercase tracking-widest text-teal-300">
+                                                                    Why They Ask
+                                                                </div>
+                                                                <p className="text-slate-300 leading-relaxed">
+                                                                    {q.intention}
+                                                                </p>
+                                                            </div>
+                                                            <div className="space-y-1.5">
+                                                                <div className="flex items-center justify-between">
+                                                                    <span className="text-[10px] font-mono font-bold uppercase tracking-widest text-indigo-300">
+                                                                        Winning Answer
+                                                                    </span>
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => handleCopy(copyId, q.answer)}
+                                                                        className="text-[11px] font-medium text-slate-400 hover:text-indigo-300 transition-colors cursor-pointer"
+                                                                    >
+                                                                        {copiedKey === copyId ? "Copied ✓" : "Copy answer"}
+                                                                    </button>
+                                                                </div>
+                                                                <p className="text-slate-200 leading-relaxed bg-[#0d1322] border border-slate-800/80 rounded-lg p-3.5 whitespace-pre-line">
+                                                                    {q.answer}
+                                                                </p>
+                                                            </div>
+                                                        </div>
+                                                    )}
+                                                </div>
+                                            );
+                                        })
+                                    )}
+                                </div>
+                            )}
+
+                            {/* Roadmap List */}
+                            {activeTab === "roadmap" && (
+                                <div className="space-y-4">
+                                    {(report.preparationPlan || []).length === 0 ? (
+                                        <div className="rounded-xl border border-dashed border-slate-800 p-8 text-center text-xs text-slate-500">
+                                            No preparation plan available.
+                                        </div>
+                                    ) : (
+                                        report.preparationPlan.map((dayPlan, dIdx) => (
+                                            <div
+                                                key={dIdx}
+                                                className="rounded-xl bg-[#0d1322]/90 border border-slate-800/80 p-5 space-y-4"
+                                            >
+                                                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-800/70">
+                                                    <div className="flex items-center gap-3">
+                                                        <span className="font-mono text-[11px] font-bold uppercase bg-indigo-500/20 text-indigo-300 border border-indigo-400/25 px-2.5 py-1 rounded-lg">
+                                                            {dayPlan.day}
+                                                        </span>
+                                                        <h3 className="text-sm font-bold text-slate-100">
+                                                            {dayPlan.focus}
+                                                        </h3>
+                                                    </div>
+                                                    <span className="font-mono text-[10px] text-slate-500 uppercase">
+                                                        Module {String(dIdx + 1).padStart(2, "0")}
+                                                    </span>
+                                                </div>
+                                                <ul className="space-y-2">
+                                                    {(dayPlan.tasks || []).map((task, tIdx) => {
+                                                        const key = `${dIdx}-${tIdx}`;
+                                                        const done = checkedTasks.has(key);
+                                                        return (
+                                                            <li key={key}>
+                                                                <label className="flex items-start gap-3 text-xs cursor-pointer group select-none">
+                                                                    <input
+                                                                        type="checkbox"
+                                                                        checked={done}
+                                                                        onChange={() => toggleTask(key)}
+                                                                        className="mt-0.5 h-4 w-4 rounded accent-teal-400 cursor-pointer"
+                                                                    />
+                                                                    <span className={`leading-relaxed transition-colors ${done ? "line-through text-slate-500" : "text-slate-300 group-hover:text-white"}`}>
+                                                                        {task}
+                                                                    </span>
+                                                                </label>
+                                                            </li>
+                                                        );
+                                                    })}
+                                                </ul>
+                                            </div>
+                                        ))
+                                    )}
+                                </div>
+                            )}
+                        </section>
+
+                        {/* Right Rail: Score & Skill Gaps */}
+                        <aside className="lg:col-span-3 lg:sticky lg:top-20 space-y-5">
+                            {/* Match Score Gauge */}
+                            <div className="rounded-2xl bg-[#0d1322]/90 border border-slate-800/80 p-5 flex flex-col items-center text-center">
+                                <div className="w-full text-left text-[11px] font-mono uppercase tracking-wider text-slate-400 mb-3">
+                                    Match Score
+                                </div>
+                                <div className="relative flex items-center justify-center mb-3">
+                                    <svg className="w-28 h-28 -rotate-90" viewBox="0 0 100 100">
+                                        <circle cx="50" cy="50" r={radius} stroke="#1e293b" strokeWidth="8" fill="transparent" />
+                                        <circle
+                                            cx="50"
+                                            cy="50"
+                                            r={radius}
+                                            stroke={scoreMeta.color}
+                                            strokeWidth="8"
+                                            fill="transparent"
+                                            strokeDasharray={circumference}
+                                            strokeDashoffset={strokeDashoffset}
+                                            strokeLinecap="round"
+                                            className="transition-all duration-700"
+                                        />
+                                    </svg>
+                                    <span className="absolute text-2xl font-extrabold font-mono text-white">
+                                        {currentScore}%
+                                    </span>
+                                </div>
+                                <p className={`text-xs font-semibold ${scoreMeta.textClass}`}>
+                                    {scoreMeta.label}
+                                </p>
+                            </div>
+
+                            {/* Skill Gaps with Severity Filter */}
+                            <div className="rounded-2xl bg-[#0d1322]/90 border border-slate-800/80 p-4 space-y-3">
+                                <div className="flex items-center justify-between">
+                                    <span className="text-[11px] font-mono uppercase tracking-wider text-slate-400">
+                                        Skill Gaps
+                                    </span>
+                                    <span className="text-[11px] font-mono text-slate-500">
+                                        {filteredGaps.length}
+                                    </span>
+                                </div>
+
+                                <div className="flex flex-wrap gap-1.5">
+                                    {["all", "high", "medium", "low"].map((lvl) => (
+                                        <button
+                                            key={lvl}
+                                            type="button"
+                                            onClick={() => setSeverityFilter(lvl)}
+                                            className={`text-[10px] font-mono uppercase px-2 py-0.5 rounded-md border transition-colors cursor-pointer ${
+                                                severityFilter === lvl
+                                                    ? "bg-indigo-500/20 text-indigo-200 border-indigo-400/30"
+                                                    : "bg-slate-900 text-slate-400 border-slate-800 hover:text-slate-200"
+                                            }`}
+                                        >
+                                            {lvl}
+                                        </button>
+                                    ))}
+                                </div>
+
+                                <div className="custom-scroll max-h-[360px] overflow-y-auto space-y-2 pr-1">
+                                    {filteredGaps.length === 0 ? (
+                                        <p className="text-xs text-slate-500 text-center py-4">
+                                            No gaps match this filter.
+                                        </p>
+                                    ) : (
+                                        filteredGaps.map((gap, idx) => (
+                                            <div
+                                                key={idx}
+                                                className="rounded-xl bg-[#0a101d] border border-slate-800/80 px-3 py-2.5 flex items-center justify-between gap-2"
+                                            >
+                                                <span className="text-xs font-medium text-slate-200 leading-snug">
+                                                    {gap.skill}
+                                                </span>
+                                                <span className={`text-[10px] font-mono font-bold uppercase px-2 py-0.5 rounded-md border shrink-0 ${getSeverityStyle(gap.severity)}`}>
+                                                    {gap.severity}
+                                                </span>
+                                            </div>
+                                        ))
+                                    )}
+                                </div>
+                            </div>
+                        </aside>
+                    </div>
+                </main>
+            )}
         </div>
     );
 }

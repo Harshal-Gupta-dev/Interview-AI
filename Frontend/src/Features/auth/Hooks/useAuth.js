@@ -1,78 +1,58 @@
 import { useContext } from "react";
 import { authContext } from "../auth.context";
-import { login, register, logout, getme } from "../service/auth.api";
-import { useEffect } from "react";
+import { login, register, logout } from "../service/auth.api";
+import { getApiErrorMessage } from "../../../lib/api";
 
-export const useauth = () => {
+export const useAuth = () => {
+    const context = useContext(authContext);
+    if (!context) {
+        throw new Error("useAuth must be used inside an AuthProvider");
+    }
 
-    const context = useContext(authContext)
-    const { user, setUser, loading, setLoading } = context
+    const { user, setUser, loading, setLoading } = context;
 
     const handleLogin = async ({ email, password }) => {
-        setLoading(true)
         try {
-            const data = await login({ email, password })
-            setUser(data.user)
-            return true
+            const data = await login({ email, password });
+            if (data?.user) {
+                setUser(data.user);
+                return { ok: true };
+            }
+            return { ok: false, message: "Invalid response from server." };
         } catch (err) {
-            return false
-        } finally {
-            setLoading(false)
+            return {
+                ok: false,
+                message: getApiErrorMessage(err, "Invalid email or password."),
+            };
         }
-    }
+    };
 
     const handleRegister = async ({ username, email, password }) => {
-        setLoading(true)
         try {
-            const data = await register({ username, email, password })
-            setUser(data.user)
+            const data = await register({ username, email, password });
+            if (data?.user) {
+                setUser(data.user);
+                return { ok: true };
+            }
+            return { ok: false, message: "Invalid response from server." };
         } catch (err) {
-
-        } finally {
-            setLoading(false)
+            return {
+                ok: false,
+                message: getApiErrorMessage(err, "Could not create account."),
+            };
         }
-
-    }
+    };
 
     const handleLogout = async () => {
-
-        setLoading(true)
         try {
-
-            const data = await logout()
-            setUser(null)
-        } catch (err) {
-
+            await logout();
+        } catch {
+            // Still clear client state even if session was already expired
         } finally {
-            setLoading(false)
+            setUser(null);
+            setLoading(false);
         }
-    }
+    };
 
-
-
-    useEffect(() => {
-        const getandSetUser = async () => {
-            try {
-                const data = await getme();
-                if (data && data.user) {
-                    setUser(data.user);
-                } else {
-                    setUser(null);
-                }
-            } catch (err) {
-                setUser(null);
-            } finally {
-                setLoading(false);
-            }
-        }
-        getandSetUser();
-    }, []);
-
-
-
-
-    return { user, loading, handleLogin, handleRegister };
-}
-
-
-
+    return { user, loading, handleLogin, handleRegister, handleLogout };
+};

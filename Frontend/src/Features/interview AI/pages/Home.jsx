@@ -1,303 +1,537 @@
-import React, { useState, useRef, useEffect } from 'react';
-import { useInterview } from '../hooks/useinterview';
-import { useNavigate } from 'react-router';
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useNavigate } from "react-router";
+import Navbar from "../../../components/Navbar";
+import { useInterview } from "../hooks/useinterview";
+
+const MAX_FILE_BYTES = 3 * 1024 * 1024;
+
+function getScoreBadgeClass(score) {
+    if (score >= 80) return "bg-emerald-500/10 text-emerald-300 border-emerald-500/25";
+    if (score >= 60) return "bg-amber-500/10 text-amber-300 border-amber-500/25";
+    return "bg-rose-500/10 text-rose-300 border-rose-500/25";
+}
+
+function formatBytes(bytes) {
+    if (!bytes) return "";
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function formatDateLabel(dateStr) {
+    if (!dateStr) return "Saved plan";
+    const date = new Date(dateStr);
+    if (Number.isNaN(date.getTime())) return "Saved plan";
+    return date.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+}
 
 export default function Home() {
-    const { loading, generateReport, reports, getAllReport, setReport } = useInterview();
-    const [jobDescription, setJobDescription] = useState('');
-    const [selfDescription, setSelfDescription] = useState('');
+    const {
+        loading,
+        loadingMore,
+        generateReport,
+        reports,
+        pagination,
+        reportsLoaded,
+        getAllReport,
+    } = useInterview();
+
+    const [jobDescription, setJobDescription] = useState("");
+    const [selfDescription, setSelfDescription] = useState("");
     const [resumeFile, setResumeFile] = useState(null);
+    const [isDragging, setIsDragging] = useState(false);
     const [isGenerating, setIsGenerating] = useState(false);
+    const [genStep, setGenStep] = useState(0);
+    const [formError, setFormError] = useState("");
+    const [listError, setListError] = useState("");
 
     const navigate = useNavigate();
     const fileInputRef = useRef(null);
 
     useEffect(() => {
-        getAllReport();
-    }, []);
+        const controller = new AbortController();
+        (async () => {
+            const res = await getAllReport({ page: 1, limit: 12, signal: controller.signal });
+            if (!res.ok && !res.cancelled) {
+                setListError(res.message || "Could not load your saved plans.");
+            }
+        })();
+        return () => controller.abort();
+    }, [getAllReport]);
 
-    const handleDragOver = (e) => e.preventDefault();
+    useEffect(() => {
+        if (!isGenerating) {
+            return undefined;
+        }
+        const t1 = setTimeout(() => setGenStep(1), 4000);
+        const t2 = setTimeout(() => setGenStep(2), 11000);
+        return () => {
+            clearTimeout(t1);
+            clearTimeout(t2);
+        };
+    }, [isGenerating]);
+
+    const avgScore = useMemo(() => {
+        if (!reports.length) return null;
+        const sum = reports.reduce((acc, r) => acc + (Number(r.matchScore) || 0), 0);
+        return Math.round(sum / reports.length);
+    }, [reports]);
+
+    const validateAndSetFile = (file) => {
+        setFormError("");
+        if (!file) return;
+        const isPdf = file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf");
+        if (!isPdf) {
+            setFormError("Please upload a PDF file only (.pdf). DOCX is not supported yet.");
+            return;
+        }
+        if (file.size > MAX_FILE_BYTES) {
+            setFormError("Resume file is too large. Maximum allowed size is 3 MB.");
+            return;
+        }
+        setResumeFile(file);
+    };
+
+    const handleDragOver = (e) => {
+        e.preventDefault();
+        setIsDragging(true);
+    };
+
+    const handleDragLeave = () => setIsDragging(false);
 
     const handleDrop = (e) => {
         e.preventDefault();
-        if (e.dataTransfer.files && e.dataTransfer.files[0]) {
-            const file = e.dataTransfer.files[0];
-            if (file.type === "application/pdf" || file.type === "application/vnd.openxmlformats-officedocument.wordprocessingml.document") {
-                setResumeFile(file);
-            } else {
-                alert("Please upload a PDF or DOCX file only.");
-            }
-        }
+        setIsDragging(false);
+        const file = e.dataTransfer?.files?.[0];
+        if (file) validateAndSetFile(file);
     };
 
     const handleFileChange = (e) => {
-        if (e.target.files && e.target.files[0]) {
-            setResumeFile(e.target.files[0]);
-        }
+        const file = e.target?.files?.[0];
+        if (file) validateAndSetFile(file);
+        e.target.value = "";
     };
 
     const handleGenerateReport = async (e) => {
-        if (e && e.preventDefault) e.preventDefault();
+        e.preventDefault();
+        setFormError("");
 
         if (!jobDescription.trim()) {
-            alert("Please paste a target job description first.");
+            setFormError("Please paste the target job description first.");
             return;
         }
         if (!resumeFile && !selfDescription.trim()) {
-            alert("Please upload your resume OR write a brief self description.");
+            setFormError("Please upload a PDF resume or add a short self-description.");
             return;
         }
 
+        setGenStep(0);
         setIsGenerating(true);
+        const result = await generateReport({
+            selfDescription: selfDescription.trim(),
+            jobDescription: jobDescription.trim(),
+            resumeFile,
+        });
 
-        try {
-            const data = await generateReport({ selfDescription, jobDescription, resumeFile });
-
-            if (data && data._id) {
-                navigate(`/interview/${data._id}`);
-            } else {
-                setIsGenerating(false);
-                alert("Failed to read report configurations. Check your backend console logs.");
-            }
-        } catch (error) {
-            console.error(error);
+        if (result.ok && result.report?._id) {
+            navigate(`/interview/${result.report._id}`);
+        } else {
             setIsGenerating(false);
+            setFormError(result.message || "Failed to generate interview report. Please try again.");
         }
     };
 
-    const handleCardClick = (singleReport) => {
-        setReport(singleReport);
-        navigate(`/interview/${singleReport._id}`);
+    const handleLoadMore = async () => {
+        setListError("");
+        const nextPage = (pagination?.page || 1) + 1;
+        const res = await getAllReport({ page: nextPage, limit: pagination?.limit || 12, append: true });
+        if (!res.ok) {
+            setListError(res.message || "Failed to load more plans.");
+        }
     };
 
     if (isGenerating) {
+        const steps = [
+            "Parsing job description & candidate profile",
+            "Identifying skill gaps & technical drill topics",
+            "Building behavioral answers & day-wise roadmap",
+        ];
         return (
-            <main className="h-screen w-screen bg-[#0d0e12] text-white flex flex-col items-center justify-center font-sans antialiased">
-                <div className="w-12 h-12 border-4 border-t-[#ec4899] border-gray-800 rounded-full animate-spin mb-4"></div>
-                <h1 className='text-2xl font-bold tracking-wide'>Your report is Generating</h1>
-                <p className="text-xs text-gray-500 mt-2 font-medium">Please wait, AI generation takes about 30 seconds...</p>
+            <main className="app-backdrop min-h-screen w-full text-slate-100 flex flex-col items-center justify-center px-4">
+                <div className="w-full max-w-md rounded-2xl bg-[#0d1322]/90 border border-slate-800/80 p-8 shadow-2xl text-center">
+                    <div className="relative mx-auto w-14 h-14 mb-5">
+                        <div className="absolute inset-0 rounded-full border-2 border-indigo-500/20" />
+                        <div className="absolute inset-0 rounded-full border-2 border-transparent border-t-indigo-400 border-r-teal-400 animate-spin" />
+                    </div>
+                    <h1 className="text-xl font-bold tracking-tight text-white">
+                        Building your interview plan
+                    </h1>
+                    <p className="text-xs text-slate-400 mt-1.5 mb-6">
+                        Tailoring questions, gap severity, and preparation roadmap…
+                    </p>
+                    <div className="space-y-2.5 text-left">
+                        {steps.map((label, idx) => {
+                            const done = idx < genStep;
+                            const active = idx === genStep;
+                            return (
+                                <div
+                                    key={label}
+                                    className={`flex items-center gap-3 px-3.5 py-2.5 rounded-xl border text-xs transition-all ${
+                                        done
+                                            ? "bg-emerald-500/10 border-emerald-500/25 text-emerald-300"
+                                            : active
+                                                ? "bg-indigo-500/10 border-indigo-500/30 text-indigo-200"
+                                                : "bg-slate-900/40 border-slate-800/60 text-slate-500"
+                                    }`}
+                                >
+                                    <span className="font-mono text-[11px] font-bold">
+                                        {done ? "✓" : active ? "●" : "○"}
+                                    </span>
+                                    <span className="font-medium">{label}</span>
+                                </div>
+                            );
+                        })}
+                    </div>
+                </div>
             </main>
         );
     }
 
     return (
-        // 1. Fixed Outer Wrapper: Uses min-h-screen and handles overall viewport flow naturally
-        <div className="min-h-screen max-w-full bg-[#0d0e12] text-white flex flex-col items-center p-4 md:p-6 overflow-y-auto overflow-x-hidden antialiased font-sans space-y-6">
-            <style>{`
-                /* Custom Scrollbar for Textareas and History container */
-                .custom-layout-scroll::-webkit-scrollbar {
-                    width: 6px !important;
-                }
-                .custom-layout-scroll::-webkit-scrollbar-track {
-                    background: #14161d !important;
-                    border-radius: 8px;
-                }
-                .custom-layout-scroll::-webkit-scrollbar-thumb {
-                    background-color: rgba(156, 163, 175, 0.2) !important;
-                    border-radius: 9999px !important;
-                }
-                .custom-layout-scroll::-webkit-scrollbar-thumb:hover {
-                    background-color: rgba(236, 72, 153, 0.4) !important;
-                }
-            `}</style>
+        <div className="app-backdrop min-h-screen flex flex-col text-slate-100">
+            <Navbar />
 
-            {/* Top Header Section */}
-            <div className="text-center max-w-2xl w-full pt-2">
-                <h1 className="text-2xl md:text-3xl font-extrabold tracking-tight mb-1">
-                    Create Your Custom <span className="text-[#ec4899]">Interview Plan</span>
-                </h1>
-                <p className="text-gray-400 text-xs md:text-sm font-medium">
-                    Let our AI analyze the job requirements and your unique profile to build a winning strategy.
-                </p>
-            </div>
+            <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-8 sm:py-10 space-y-10 animate-fade-in">
+                {/* Hero Header + Stats */}
+                <section className="flex flex-col md:flex-row md:items-end justify-between gap-6">
+                    <div className="max-w-2xl space-y-2">
+                        <span className="inline-flex items-center gap-1.5 text-[11px] font-mono font-semibold uppercase tracking-wider text-teal-300 bg-teal-400/10 border border-teal-400/20 px-2.5 py-1 rounded-full">
+                            <span className="w-1.5 h-1.5 rounded-full bg-teal-400" />
+                            AI Interview Studio
+                        </span>
+                        <h1 className="text-3xl sm:text-4xl font-extrabold tracking-tight text-white">
+                            Build your custom{" "}
+                            <span className="bg-gradient-to-r from-indigo-400 to-teal-300 bg-clip-text text-transparent">
+                                interview strategy
+                            </span>
+                        </h1>
+                        <p className="text-sm text-slate-400 leading-relaxed">
+                            Compare any job description against your profile to get tailored technical drills,
+                            behavioral frameworks, skill-gap scoring, and an ATS-ready resume.
+                        </p>
+                    </div>
 
-            {/* 2. Main Input Form Container Card: Height restrictions removed to prevent workspace squeezing */}
-            <div className="w-full max-w-5xl bg-[#14161d] border border-gray-800/60 rounded-xl shadow-2xl p-4 md:p-6">
-                <form onSubmit={handleGenerateReport} className="flex flex-col space-y-4">
-
-                    {/* Two-Column Grid Setup */}
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-
-                        {/* Left Column: Target Job Description */}
-                        {/* Left Column: Target Job Description */}
-                        <div className="flex flex-col h-full">
-                            <div className="flex items-center justify-between mb-2">
-                                <div className="flex items-center space-x-2 text-gray-200 font-semibold text-xs tracking-wide uppercase">
-                                    <svg className="w-4 h-4 text-[#ec4899]" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24">
-                                        <path strokeLinecap="round" strokeLinejoin="round" d="M21 13.255A23.931 23.931 0 0112 15c-3.183 0-6.22-.62-9-1.745M16 6V4a2 2 0 00-2-2h-4a2 2 0 00-2 2v2m4 6h.01M5 20h14a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" />
-                                    </svg>
-                                    <span>Target Job Description</span>
+                    {reportsLoaded && (
+                        <div className="flex items-center gap-3 shrink-0">
+                            <div className="rounded-xl bg-[#0d1322]/90 border border-slate-800/80 px-4 py-2.5 min-w-[100px]">
+                                <div className="text-[10px] font-mono uppercase tracking-wider text-slate-400">
+                                    Saved Plans
                                 </div>
-                                <span className="bg-red-500/10 text-red-400 text-[9px] font-bold px-2 py-0.5 rounded tracking-wider uppercase border border-red-500/20">
-                                    Required
-                                </span>
+                                <div className="text-xl font-bold text-white font-mono">
+                                    {pagination?.total ?? reports.length}
+                                </div>
                             </div>
-
-                            {/* Restored to full scale height and your original professional multi-line placeholder layout */}
-                            <div className="relative flex-1 flex flex-col">
-                                <textarea
-                                    value={jobDescription}
-                                    onChange={(e) => setJobDescription(e.target.value)}
-                                    maxLength={5000}
-                                    className="w-full flex-1 min-h-[280px] bg-[#1a1d26] border border-gray-800 focus:border-[#ec4899] rounded-lg p-3 text-sm text-gray-300 placeholder-gray-600 focus:outline-none resize-none transition-all duration-200 custom-layout-scroll overflow-y-auto"
-                                    placeholder={`Paste the full job description here...\ne.g. 'Senior Frontend Engineer at Google requires proficiency in React, TypeScript, and large-scale system design...'`}
-                                    style={{
-                                        scrollbarWidth: "thin",
-                                        scrollbarColor: "#374151 #1a1d26"
-                                    }}
-                                />
-                                <div className="text-right text-[10px] text-gray-600 mt-1 font-mono">
-                                    {jobDescription.length} / 5000 chars
+                            <div className="rounded-xl bg-[#0d1322]/90 border border-slate-800/80 px-4 py-2.5 min-w-[100px]">
+                                <div className="text-[10px] font-mono uppercase tracking-wider text-slate-400">
+                                    Avg Match
+                                </div>
+                                <div className="text-xl font-bold text-teal-300 font-mono">
+                                    {avgScore !== null ? `${avgScore}%` : "—"}
                                 </div>
                             </div>
                         </div>
+                    )}
+                </section>
 
-                        {/* Right Column: Your Profile Details */}
-                        <div className="flex flex-col h-full justify-between">
-                            <div className="flex items-center space-x-2 text-gray-200 font-semibold text-xs tracking-wide uppercase mb-2">
-                                <svg className="w-4 h-4 text-[#ec4899]" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24">
-                                    <path strokeLinecap="round" strokeLinejoin="round" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
-                                </svg>
-                                <span>Your Profile</span>
+                {/* Strategy Builder Card */}
+                <section className="rounded-2xl bg-[#0d1322]/90 backdrop-blur-xl border border-slate-800/80 shadow-2xl shadow-black/30 p-5 sm:p-7">
+                    <form onSubmit={handleGenerateReport} className="space-y-6">
+                        {formError && (
+                            <div
+                                role="alert"
+                                className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-xs font-medium text-rose-300 flex items-center justify-between gap-3"
+                            >
+                                <span>{formError}</span>
+                                <button
+                                    type="button"
+                                    onClick={() => setFormError("")}
+                                    className="text-rose-300/70 hover:text-rose-200 cursor-pointer"
+                                    aria-label="Dismiss error"
+                                >
+                                    ✕
+                                </button>
                             </div>
+                        )}
 
-                            {/* File Uploader Section */}
-                            <div className="space-y-1.5 mb-3">
-                                <div className="flex items-center space-x-2">
-                                    <span className="text-xs text-gray-400 font-medium">Upload Resume</span>
-                                    <span className="bg-pink-500/10 text-[#ec4899] text-[9px] font-bold px-1.5 py-0.5 rounded tracking-wider uppercase border border-pink-500/20">
-                                        Best Results
+                        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                            {/* Left: Target Job Description */}
+                            <div className="flex flex-col">
+                                <div className="flex items-center justify-between mb-2">
+                                    <label
+                                        htmlFor="jd-input"
+                                        className="flex items-center gap-2 text-xs font-semibold text-slate-200 uppercase tracking-wider"
+                                    >
+                                        <span className="w-2 h-2 rounded-full bg-indigo-400" />
+                                        Target Job Description
+                                    </label>
+                                    <span className="text-[10px] font-mono font-semibold uppercase tracking-wider text-indigo-300 bg-indigo-500/10 border border-indigo-400/20 px-2 py-0.5 rounded">
+                                        Required
                                     </span>
                                 </div>
 
-                                <input
-                                    type="file"
-                                    ref={fileInputRef}
-                                    onChange={handleFileChange}
-                                    accept=".pdf,.docx"
-                                    className="hidden"
-                                />
-
-                                <div
-                                    onClick={() => fileInputRef.current.click()}
-                                    onDragOver={handleDragOver}
-                                    onDrop={handleDrop}
-                                    className={`border-2 border-dashed rounded-lg flex flex-col items-center justify-center cursor-pointer p-4 h-[72px] transition-all duration-200 ${resumeFile ? 'border-emerald-500/50 bg-emerald-500/5' : 'border-gray-800 bg-[#1a1d26] hover:bg-[#1e222c]'}`}
-                                >
-                                    {resumeFile ? (
-                                        <span className="text-xs font-medium text-emerald-400 break-all px-2 line-clamp-1">
-                                            📎 {resumeFile.name}
-                                        </span>
-                                    ) : (
-                                        <div className="flex flex-col items-center text-center space-y-0.5">
-                                            <span className="text-xs font-semibold text-gray-300">Click or drag & drop resume</span>
-                                            <span className="text-[10px] text-gray-600">PDF or DOCX (Max 3MB)</span>
-                                        </div>
-                                    )}
+                                <div className="flex-1 flex flex-col">
+                                    <textarea
+                                        id="jd-input"
+                                        value={jobDescription}
+                                        onChange={(e) => setJobDescription(e.target.value)}
+                                        maxLength={5000}
+                                        className="custom-scroll w-full flex-1 min-h-[260px] rounded-xl bg-[#0a101d] border border-slate-800 px-4 py-3 text-sm text-slate-200 placeholder-slate-500 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 resize-none transition-all"
+                                        placeholder={`Paste the full job description here...\n\ne.g. "Senior Backend Engineer — Node.js, MongoDB, caching, API latency optimization, and distributed systems..."`}
+                                    />
+                                    <div className="flex items-center justify-between mt-1.5 text-[11px] font-mono text-slate-500">
+                                        <span>Include required skills & responsibilities for best accuracy</span>
+                                        <span>{jobDescription.length} / 5000</span>
+                                    </div>
                                 </div>
                             </div>
 
-                            {/* Divider */}
-                            <div className="relative flex py-1 items-center mb-2">
-                                <div className="flex-grow border-t border-gray-800/40"></div>
-                                <span className="flex-shrink mx-3 text-[10px] font-bold text-gray-600 tracking-widest font-mono">OR</span>
-                                <div className="flex-grow border-t border-gray-800/40"></div>
-                            </div>
+                            {/* Right: Profile Details */}
+                            <div className="flex flex-col justify-between space-y-4">
+                                <div>
+                                    <div className="flex items-center justify-between mb-2">
+                                        <span className="flex items-center gap-2 text-xs font-semibold text-slate-200 uppercase tracking-wider">
+                                            <span className="w-2 h-2 rounded-full bg-teal-400" />
+                                            Your Resume (PDF)
+                                        </span>
+                                        <span className="text-[10px] font-mono font-semibold uppercase tracking-wider text-teal-300 bg-teal-400/10 border border-teal-400/20 px-2 py-0.5 rounded">
+                                            Best Results
+                                        </span>
+                                    </div>
 
-                            {/* Quick Self-Description Area */}
-                            <div className="space-y-1">
-                                <label className="text-xs text-gray-400 font-medium tracking-wide">
-                                    Quick Self-Description
-                                </label>
-                                <textarea
-                                    value={selfDescription}
-                                    onChange={(e) => setSelfDescription(e.target.value)}
-                                    rows={3}
-                                    placeholder="Describe your experience, key skills, and stack if you don't have a resume..."
-                                    className="w-full bg-[#1a1d26] border border-gray-800 focus:border-[#ec4899] rounded-lg p-2.5 text-sm text-gray-300 placeholder-gray-600 focus:outline-none resize-none custom-layout-scroll overflow-y-auto"
-                                />
-                            </div>
+                                    <input
+                                        type="file"
+                                        ref={fileInputRef}
+                                        onChange={handleFileChange}
+                                        accept=".pdf,application/pdf"
+                                        className="hidden"
+                                    />
 
-                            {/* Warning/Guidance Banner */}
-                            <div className="bg-blue-500/5 border border-blue-500/20 rounded-lg p-2 flex items-start space-x-2 mt-3">
-                                <p className="text-[11px] text-gray-400 leading-normal">
-                                    💡 Either a <span className="text-gray-200 font-medium">Resume</span> or a <span className="text-gray-200 font-medium">Self Description</span> is required.
+                                    <div
+                                        onClick={() => fileInputRef.current?.click()}
+                                        onDragOver={handleDragOver}
+                                        onDragLeave={handleDragLeave}
+                                        onDrop={handleDrop}
+                                        role="button"
+                                        tabIndex={0}
+                                        onKeyDown={(e) => {
+                                            if (e.key === "Enter" || e.key === " ") {
+                                                e.preventDefault();
+                                                fileInputRef.current?.click();
+                                            }
+                                        }}
+                                        className={`rounded-xl border-2 border-dashed p-5 flex items-center justify-between gap-3 cursor-pointer transition-all ${
+                                            resumeFile
+                                                ? "border-emerald-500/45 bg-emerald-500/5"
+                                                : isDragging
+                                                    ? "border-indigo-400 bg-indigo-500/10"
+                                                    : "border-slate-800 bg-[#0a101d] hover:border-slate-600 hover:bg-[#0e1526]"
+                                        }`}
+                                    >
+                                        {resumeFile ? (
+                                            <>
+                                                <div className="min-w-0">
+                                                    <p className="text-xs font-semibold text-emerald-300 truncate">
+                                                        {resumeFile.name}
+                                                    </p>
+                                                    <p className="text-[11px] font-mono text-slate-400 mt-0.5">
+                                                        PDF · {formatBytes(resumeFile.size)}
+                                                    </p>
+                                                </div>
+                                                <button
+                                                    type="button"
+                                                    onClick={(e) => {
+                                                        e.stopPropagation();
+                                                        setResumeFile(null);
+                                                    }}
+                                                    className="shrink-0 text-[11px] font-semibold text-slate-300 hover:text-rose-300 bg-slate-800/80 hover:bg-rose-500/15 px-2.5 py-1 rounded-lg transition-colors cursor-pointer"
+                                                >
+                                                    Remove
+                                                </button>
+                                            </>
+                                        ) : (
+                                            <div className="w-full flex flex-col items-center text-center py-2">
+                                                <div className="w-9 h-9 rounded-lg bg-slate-800/80 border border-slate-700/80 flex items-center justify-center text-indigo-300 mb-2">
+                                                    <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                                        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                                                        <polyline points="17 8 12 3 7 8" />
+                                                        <line x1="12" y1="3" x2="12" y2="15" />
+                                                    </svg>
+                                                </div>
+                                                <span className="text-xs font-semibold text-slate-200">
+                                                    Click to upload or drag &amp; drop
+                                                </span>
+                                                <span className="text-[11px] text-slate-500 mt-0.5">
+                                                    PDF only · Maximum 3 MB
+                                                </span>
+                                            </div>
+                                        )}
+                                    </div>
+                                </div>
+
+                                <div className="relative flex items-center">
+                                    <div className="flex-grow border-t border-slate-800/80" />
+                                    <span className="px-3 text-[10px] font-mono font-bold uppercase tracking-widest text-slate-500">
+                                        or add context
+                                    </span>
+                                    <div className="flex-grow border-t border-slate-800/80" />
+                                </div>
+
+                                <div>
+                                    <label
+                                        htmlFor="self-desc-input"
+                                        className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1.5"
+                                    >
+                                        Quick Self-Description
+                                    </label>
+                                    <textarea
+                                        id="self-desc-input"
+                                        value={selfDescription}
+                                        onChange={(e) => setSelfDescription(e.target.value)}
+                                        rows={4}
+                                        placeholder="Summarize your years of experience, tech stack, and standout projects…"
+                                        className="custom-scroll w-full rounded-xl bg-[#0a101d] border border-slate-800 px-4 py-3 text-sm text-slate-200 placeholder-slate-500 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 resize-none transition-all"
+                                    />
+                                </div>
+
+                                <p className="text-[11px] text-slate-400 bg-indigo-500/5 border border-indigo-400/15 rounded-lg px-3 py-2">
+                                    Provide either a <span className="text-slate-200 font-medium">PDF resume</span> or a{" "}
+                                    <span className="text-slate-200 font-medium">self-description</span> (both gives the strongest match analysis).
                                 </p>
                             </div>
                         </div>
+
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pt-5 border-t border-slate-800/70">
+                            <span className="text-xs text-slate-400">
+                                Generates technical drills, behavioral answers, skill gaps &amp; prep roadmap
+                            </span>
+
+                            <button
+                                type="submit"
+                                disabled={isGenerating}
+                                className="inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-indigo-500 to-indigo-400 hover:from-indigo-400 hover:to-teal-400 text-white font-semibold text-sm px-6 py-2.5 shadow-lg shadow-indigo-500/20 active:scale-[0.99] transition-all cursor-pointer disabled:opacity-60"
+                            >
+                                <span>Generate Strategy</span>
+                                <span aria-hidden="true">→</span>
+                            </button>
+                        </div>
+                    </form>
+                </section>
+
+                {/* Archive History Grid */}
+                <section className="space-y-4 pb-6">
+                    <div className="flex items-center justify-between gap-4">
+                        <div>
+                            <h2 className="text-lg font-bold tracking-tight text-white">
+                                Your Saved Plans
+                            </h2>
+                            <p className="text-xs text-slate-400">
+                                Previously generated blueprints cached for instant reopening
+                            </p>
+                        </div>
+                        {pagination?.total > 0 && (
+                            <span className="text-[11px] font-mono text-slate-400 bg-slate-900 border border-slate-800 px-2.5 py-1 rounded-full">
+                                Showing {reports.length} of {pagination.total}
+                            </span>
+                        )}
                     </div>
 
-                    <hr className="border-gray-800/40 mt-2" />
+                    {listError && (
+                        <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-300">
+                            {listError}
+                        </div>
+                    )}
 
-                    {/* Bottom Generation Metrics Row */}
-                    <div className="flex flex-row items-center justify-between gap-4 pt-1">
-                        <span className="text-[11px] text-gray-600 font-medium tracking-wide">
-                            AI-Powered Strategy Generation • Approx 30s
-                        </span>
-
-                        <button
-                            type="submit"
-                            disabled={loading}
-                            className="bg-[#ec4899] hover:bg-[#db2777] active:scale-[0.98] text-white font-bold text-xs px-5 py-2.5 rounded-lg flex items-center space-x-2 shadow-lg shadow-pink-500/10 transition-all duration-150"
-                        >
-                            <span>★</span>
-                            <span>{loading ? "Generating..." : "Generate My Interview Strategy"}</span>
-                        </button>
-                    </div>
-                </form>
-            </div>
-
-            {/* 3. Dedicated History Layout Section: Completely separated and given an internal card scroll option */}
-            <div className="w-full max-w-5xl flex flex-col space-y-3 pb-8">
-                <h2 className="text-md font-bold tracking-tight flex items-center space-x-2">
-                    <span className="text-[10px] text-gray-400 bg-gray-800/60 px-2 py-0.5 rounded font-mono font-bold uppercase tracking-wider">
-                        Database Archives
-                    </span>
-                    <span className="text-gray-300">Your Previously Generated Plans</span>
-                </h2>
-
-                {reports && reports.length > 0 ? (
-                    <div className="w-full max-h-[380px] overflow-y-auto overflow-x-hidden pr-1 custom-layout-scroll">
-                        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
-                            {reports.map((singleReport, index) => {
-                                const reportId = singleReport._id;
-                                const score = singleReport.matchScore || 0;
-                                const reportTitle = singleReport.title || "Custom Interview Blueprint";
-                                const totalTechnical = singleReport.technicalQuestion?.length || 0;
-
-                                return (
-                                    <div
-                                        key={reportId || index}
-                                        onClick={() => handleCardClick(singleReport)}
-                                        className="bg-[#14161d] border border-gray-800/60 rounded-xl p-4 cursor-pointer hover:border-[#ec4899]/60 hover:shadow-lg transition-all duration-200 group flex flex-col justify-between min-h-[135px]"
-                                    >
-                                        <div>
-                                            <div className="flex items-center justify-between mb-2">
-                                                <span className="text-[9px] font-mono text-gray-500">Record #{index + 1}</span>
-                                                <span className="bg-emerald-500/10 text-emerald-400 font-mono font-bold text-[9px] px-2 py-0.5 rounded border border-emerald-500/20">
-                                                    {score}% Match
+                    {loading && !reportsLoaded ? (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                            {Array.from({ length: 6 }).map((_, i) => (
+                                <div key={i} className="rounded-xl border border-slate-800/70 bg-[#0d1322] p-5 space-y-3">
+                                    <div className="flex justify-between">
+                                        <div className="skeleton h-4 w-20 rounded" />
+                                        <div className="skeleton h-5 w-16 rounded-full" />
+                                    </div>
+                                    <div className="skeleton h-4 w-4/5 rounded" />
+                                    <div className="skeleton h-4 w-3/5 rounded" />
+                                    <div className="skeleton h-3 w-24 rounded mt-4" />
+                                </div>
+                            ))}
+                        </div>
+                    ) : reports.length > 0 ? (
+                        <>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                                {reports.map((singleReport) => {
+                                    const score = Number(singleReport.matchScore) || 0;
+                                    const title = singleReport.title || "Custom Interview Blueprint";
+                                    return (
+                                        <button
+                                            key={singleReport._id}
+                                            type="button"
+                                            onClick={() => navigate(`/interview/${singleReport._id}`)}
+                                            className="text-left group rounded-xl bg-[#0d1322]/90 border border-slate-800/80 hover:border-indigo-400/50 hover:-translate-y-0.5 p-5 shadow-md hover:shadow-xl hover:shadow-indigo-950/30 transition-all duration-200 flex flex-col justify-between min-h-[140px] cursor-pointer"
+                                        >
+                                            <div>
+                                                <div className="flex items-center justify-between gap-2 mb-3">
+                                                    <span className="text-[11px] font-mono text-slate-500">
+                                                        {formatDateLabel(singleReport.createdAt)}
+                                                    </span>
+                                                    <span className={`text-[11px] font-mono font-bold px-2 py-0.5 rounded-full border ${getScoreBadgeClass(score)}`}>
+                                                        {score}% match
+                                                    </span>
+                                                </div>
+                                                <h3 className="text-sm font-semibold text-slate-100 group-hover:text-white line-clamp-2 leading-snug">
+                                                    {title}
+                                                </h3>
+                                            </div>
+                                            <div className="flex items-center justify-between pt-3 mt-4 border-t border-slate-800/70 text-xs">
+                                                <span className="text-slate-500 font-mono text-[10px] uppercase tracking-wider">
+                                                    Interview Report
+                                                </span>
+                                                <span className="text-indigo-400 font-semibold group-hover:translate-x-0.5 transition-transform">
+                                                    Open →
                                                 </span>
                                             </div>
-                                            <h3 className="text-xs font-semibold text-gray-300 group-hover:text-white transition-colors line-clamp-2 leading-relaxed">
-                                                {reportTitle}
-                                            </h3>
-                                        </div>
+                                        </button>
+                                    );
+                                })}
+                            </div>
 
-                                        <div className="flex items-center justify-between pt-2.5 mt-3 border-t border-gray-800/40 text-[11px] text-gray-500">
-
-                                            <span className="text-[#ec4899] font-medium group-hover:translate-x-0.5 transition-transform">View Report →</span>
-                                        </div>
-                                    </div>
-                                );
-                            })}
+                            {pagination?.hasMore && (
+                                <div className="flex justify-center pt-2">
+                                    <button
+                                        type="button"
+                                        onClick={handleLoadMore}
+                                        disabled={loadingMore}
+                                        className="inline-flex items-center gap-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700/80 px-5 py-2 text-xs font-semibold text-slate-200 transition-colors cursor-pointer disabled:opacity-60"
+                                    >
+                                        {loadingMore && (
+                                            <span className="w-3.5 h-3.5 rounded-full border-2 border-slate-500 border-t-indigo-400 animate-spin" />
+                                        )}
+                                        <span>{loadingMore ? "Loading…" : "Load more plans"}</span>
+                                    </button>
+                                </div>
+                            )}
+                        </>
+                    ) : (
+                        <div className="rounded-2xl border border-dashed border-slate-800 bg-[#0d1322]/40 py-12 px-4 text-center">
+                            <p className="text-sm font-semibold text-slate-300">
+                                No interview plans yet
+                            </p>
+                            <p className="text-xs text-slate-500 mt-1">
+                                Paste a job description above and generate your first tailored report.
+                            </p>
                         </div>
-                    </div>
-                ) : (
-                    <div className="text-center py-8 bg-[#14161d]/30 border border-dashed border-gray-800 rounded-xl text-xs text-gray-500 font-medium">
-                        No previous interview reports found in your profile logs.
-                    </div>
-                )}
-            </div>
+                    )}
+                </section>
+            </main>
         </div>
     );
 }
