@@ -1,0 +1,90 @@
+{
+  "label": "phase1-baseline",
+  "timestamp": "2026-12-30T09:37:39.342Z",
+  "mode": "synthetic",
+  "dataset": {
+    "reportsCount": 20
+  },
+  "nodeVersion": "v24.11.1",
+  "endpoints": {
+    "getMe": {
+      "name": "GET /api/auth/get-me",
+      "path": "/api/auth/get-me",
+      "requests": 120,
+      "concurrency": 10,
+      "statuses": {
+        "200": 120
+      },
+      "throughputRps": 837.39,
+      "latencyMs": {
+        "min": 4.8,
+        "avg": 11.1,
+        "p50": 8.89,
+        "p95": 20.23,
+        "p99": 20.85,
+        "max": 21.01
+      },
+      "payloadBytes": {
+        "raw": 133,
+        "wire": 133,
+        "encoding": "identity"
+      },
+      "cacheControl": null,
+      "hasTimingHeader": false
+    },
+    "listReports": {
+      "name": "GET /api/interview/",
+      "path": "/api/interview/",
+      "requests": 120,
+      "concurrency": 10,
+      "statuses": {
+        "200": 120
+      },
+      "throughputRps": 1113.89,
+      "latencyMs": {
+        "min": 2.66,
+        "avg": 8.75,
+        "p50": 6.65,
+        "p95": 19.44,
+        "p99": 20.09,
+        "max": 20.2
+      },
+      "payloadBytes": {
+        "raw": 2952,
+        "wire": 2952,
+        "encoding": "identity"
+      },
+      "cacheControl": null,
+      "hasTimingHeader": false
+    },
+    "getReportById": {
+      "name": "GET /api/interview/report/:id",
+      "path": "/api/interview/report/6b34d0e1de48bf742c08c4bb",
+      "requests": 120,
+      "concurrency": 10,
+      "statuses": {
+        "200": 120
+      },
+      "throughputRps": 1194.52,
+      "latencyMs": {
+        "min": 4.44,
+        "avg": 8.17,
+        "p50": 7.06,
+        "p95": 13.66,
+        "p99": 18.18,
+        "max": 18.5
+      },
+      "payloadBytes": {
+        "raw": 15010,
+        "wire": 15010,
+        "encoding": "identity"
+      },
+      "cacheControl": null,
+      "hasTimingHeader": false
+    }
+  },
+  "checks": {
+    "missingReportStatus": 200,
+    "healthEndpointStatus": 404
+  }
+}

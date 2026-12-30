@@ -1,0 +1,90 @@
+{
+  "label": "phase1-after",
+  "timestamp": "2026-12-30T09:39:45.152Z",
+  "mode": "synthetic",
+  "dataset": {
+    "reportsCount": 20
+  },
+  "nodeVersion": "v24.11.1",
+  "endpoints": {
+    "getMe": {
+      "name": "GET /api/auth/get-me",
+      "path": "/api/auth/get-me",
+      "requests": 120,
+      "concurrency": 10,
+      "statuses": {
+        "200": 120
+      },
+      "throughputRps": 321.26,
+      "latencyMs": {
+        "min": 21.22,
+        "avg": 29.75,
+        "p50": 26.38,
+        "p95": 57.85,
+        "p99": 67.79,
+        "max": 68.55
+      },
+      "payloadBytes": {
+        "raw": 133,
+        "wire": 133,
+        "encoding": "identity"
+      },
+      "cacheControl": null,
+      "hasTimingHeader": false
+    },
+    "listReports": {
+      "name": "GET /api/interview/",
+      "path": "/api/interview/",
+      "requests": 120,
+      "concurrency": 10,
+      "statuses": {
+        "200": 120
+      },
+      "throughputRps": 330.24,
+      "latencyMs": {
+        "min": 23.08,
+        "avg": 29.65,
+        "p50": 29.27,
+        "p95": 32.63,
+        "p99": 39.6,
+        "max": 40.73
+      },
+      "payloadBytes": {
+        "raw": 2952,
+        "wire": 2952,
+        "encoding": "identity"
+      },
+      "cacheControl": null,
+      "hasTimingHeader": false
+    },
+    "getReportById": {
+      "name": "GET /api/interview/report/:id",
+      "path": "/api/interview/report/6b34d159b3d4db3686a7554f",
+      "requests": 120,
+      "concurrency": 10,
+      "statuses": {
+        "200": 120
+      },
+      "throughputRps": 336.4,
+      "latencyMs": {
+        "min": 22.52,
+        "avg": 28.98,
+        "p50": 28.17,
+        "p95": 36.79,
+        "p99": 38.17,
+        "max": 47.65
+      },
+      "payloadBytes": {
+        "raw": 15010,
+        "wire": 15010,
+        "encoding": "identity"
+      },
+      "cacheControl": null,
+      "hasTimingHeader": false
+    }
+  },
+  "checks": {
+    "missingReportStatus": 404,
+    "healthEndpointStatus": 404
+  }
+}

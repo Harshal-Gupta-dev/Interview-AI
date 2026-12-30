@@ -1,0 +1,107 @@
+PHASE 1 REPORT - BASELINE AND BUG FIXES
+========================================
+
+Date: 2026-12-30
+Folder: Backend/reports/phase1.txt
+
+
+1. WHAT BUGS WERE FOUND
+-----------------------
+- Missing return after 404 in getinterviewReportbyIdController:
+  When a report was not found, the backend sent a 404 response and then kept
+  running to send a second 200 response, causing a server crash/error.
+
+- Missing ownership check on resume PDF download:
+  generateResumePdfController used findById() without checking req.user.id,
+  so any logged-in user who guessed a report ID could access another user's
+  report data and generate their PDF.
+
+- Crash on self-description-only report generation:
+  The frontend allows submitting with only a self description (no PDF file),
+  but the backend always tried to read req.file.buffer, crashing when no file
+  was uploaded. It also did not reject unsupported file types like .docx.
+
+- Wrong MongoDB ObjectId caused 500 errors instead of 400:
+  Passing an invalid ID string into report routes threw a CastError.
+
+- Mongoose model reference mismatch:
+  interviewreport.model.js referenced "users", while the user model is
+  registered as "user".
+
+- Server started before database connected (and no graceful shutdown):
+  server.js called app.listen() before MongoDB finished connecting, and did
+  not close connections cleanly on shutdown.
+
+- Cookie settings blocked local HTTP testing:
+  cookieOptions forced secure: true and sameSite: "none" everywhere instead of
+  only in production (Render/HTTPS).
+
+- Missing user guard in get-me and legacy commented-out code:
+  getmeUserController crashed if a token belonged to a deleted user, and
+  user.controller.js contained ~160 lines of dead commented-out duplicate code.
+
+
+2. WHAT WAS IMPROVED
+--------------------
+- Added return after 404 in getinterviewReportbyIdController.
+- Scoped PDF generation query to { _id: interviewReportId, user: req.user.id }.
+- Added ObjectId validation (returns 400 instead of 500).
+- Added input validation for jobDescription, resume or selfDescription, and
+  PDF MIME type (application/pdf) before calling pdf-parse.
+- Handled optional resume uploads safely and removed redundant await on
+  parsedData.text.
+- Wrapped all interview and auth controllers in try/catch with clean JSON errors.
+- Fixed interviewreport.model.js user ref from "users" to "user" and removed
+  unused imports (zod, express.application).
+- Updated server.js to await database connection before listening, and added
+  graceful SIGTERM/SIGINT shutdown.
+- Updated user.controller.js to use environment-aware cookie settings (secure
+  in production/Render, lax on local HTTP), guard against deleted users (404),
+  and removed dead commented-out code.
+- Added a reusable benchmark script (Backend/scripts/benchmark.js) and a
+  9-test reliability suite (Backend/scripts/test-phase1.js).
+
+
+3. HOW SLOW IT WAS BEFORE vs HOW FAST IT IS NOW
+-----------------------------------------------
+Note: Phase 1 focused on fixing crashes/security bugs and capturing the
+starting baseline. The big speed and payload reductions start in Phase 2
+(indexes, .lean(), projections, compression, caching headers).
+
+Baseline measured with Backend/scripts/benchmark.js
+(20 sample reports, 200 requests per endpoint, concurrency 10, synthetic
+local mode because MongoDB Atlas DNS is blocked in this sandbox):
+
+- GET /api/auth/get-me
+  Before/Baseline: p50 = 21.55 ms | p95 = 51.41 ms | 363.15 req/sec | 133 B (no compression)
+
+- GET /api/interview/ (list of reports)
+  Before/Baseline: p50 = 28.68 ms | p95 = 59.47 ms | 290.00 req/sec | 2,952 B (no compression)
+
+- GET /api/interview/report/:id (single full report)
+  Before/Baseline: p50 = 27.58 ms | p95 = 43.50 ms | 338.39 req/sec | 15,010 B (no compression)
+
+Frontend build baseline (vite build):
+- Main JS bundle: 363.41 kB raw (114.18 kB gzip) - single file, not split yet
+- Main CSS bundle: 32.97 kB raw (6.40 kB gzip)
+- Warning found: index.html requests /src/style.css which does not exist (404)
+
+Note on live DB numbers: To measure real MongoDB Atlas speed on your own
+computer, run:
+  cd Backend
+  node scripts/benchmark.js --label=phase1-live --mode=live --requests=120 --concurrency=10
+
+
+4. TEST RESULTS
+---------------
+- node --check server.js: PASSED
+- node scripts/test-phase1.js: 9 out of 9 PASSED
+  * Missing report returns 404 without double-send crash
+  * Invalid report ObjectId returns 400
+  * PDF generation blocks another user's report (404)
+  * PDF generation validates ObjectId (400)
+  * Report creation rejects missing jobDescription (400)
+  * Report creation rejects missing resume and selfDescription (400)
+  * Report creation rejects non-PDF upload (400)
+  * Report creation succeeds with selfDescription only (201)
+  * get-me returns 404 when user no longer exists

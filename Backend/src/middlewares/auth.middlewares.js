@@ -12,8 +12,11 @@ async function authUser(req, res, next) {
         });
     }
 
-    // 2. Check if the token was logged out (blacklisted)
-    const isTokenBlacklisted = await blacklistTokenModel.findOne({ token: token });
+    // 2. Check if the token was logged out (blacklisted) with covered projection + lean
+    const isTokenBlacklisted = await blacklistTokenModel
+        .findOne({ token: token })
+        .select("_id")
+        .lean();
 
     // 🟢 FIX 2: Added 'return' to halt execution and changed status code to 401
     if (isTokenBlacklisted) {

@@ -1,5 +1,4 @@
 const mongoose = require("mongoose")
-const { string } = require("zod")
 
 
 const techinalQuestionSchema = mongoose.Schema({
@@ -81,6 +80,10 @@ const interviewReportSchema = mongoose.Schema({
     selfDescription: {
         type: String,
     },
+    inputHash: {
+        type: String,
+        default: null
+    },
     matchScore: {
         type: Number,
         min: 0,
@@ -93,7 +96,7 @@ const interviewReportSchema = mongoose.Schema({
     preparationPlan: [preparationPlanSchema],
     user: {
         type: mongoose.Schema.Types.ObjectId,
-        ref: "users"
+        ref: "user"
     },
     title:{
         type:String,
@@ -104,6 +107,10 @@ const interviewReportSchema = mongoose.Schema({
     timestamps: true
 })
 
+// Compound index for fast user history listing sorted by newest first
+interviewReportSchema.index({ user: 1, createdAt: -1 })
+// Sparse compound index for Phase 3 SHA-256 content-hash deduplication cache
+interviewReportSchema.index({ user: 1, inputHash: 1 }, { sparse: true })
 
 const interviewReportModel = mongoose.model("interviewReport", interviewReportSchema)
 

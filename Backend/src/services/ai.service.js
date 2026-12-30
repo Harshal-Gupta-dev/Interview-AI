@@ -11,7 +11,7 @@ const puppeteer = require("puppeteer");
 //     : "";
 
 const ai = new GoogleGenAI({
-    apiKey: process.env.GOOGLE_GEN_AI_KEY 
+    apiKey: process.env.GOOGLE_GEN_AI_KEY
 })
 
 const interviewReportSchema = z.object({
@@ -113,7 +113,7 @@ async function generateInterviewReport({ resume, selfDescription, jobDescription
     const respone = await ai.models.generateContent({
         model: "gemini-2.5-flash",
         // model: "gemini-3.5-flash",
-        // model: "gemini-3.1-pro-preview",
+        // model: "gemini-3.1-pro-preview"
         contents: prompt,
         config: {
             systemInstruction: "You are a strict backend data processor. You must analyze the data inputs and strictly output your observations matching the keys in the responseSchema structure precisely.",
@@ -138,42 +138,14 @@ async function generatePdffromHtml(jsonContent) {
     return pdfBuffer
 }
 
-// async function generateResumePdf({ resume, selfDescription, jobDescription }) {
 
-//     const resumePdfSchema = z.object({
-//         html: z.string().describe("Generate a  resume in html format   that can used to generate pdf via puppeeteer package")
-//     })
-
-//     const prompt = `Generate a resume for a candidate with following details:
-//         Resume : ${typeof resume === 'object' ? JSON.stringify(resume) : resume},
-//         Self Description: ${selfDescription},
-//         Job Description: ${typeof jobDescription === 'object' ? JSON.stringify(jobDescription) : jobDescription}
-//         The response should be a json object with a single field "html" which contain the HTMl content of the resume which can be converted to pdf using any library like puppeteer`
-
-//     const response = await ai.models.generateContent({
-//         model: "gemini-3.5-flash",
-//         // model: "gemini-3.1-pro-preview",
-//         contents: prompt,
-//         config: {
-//             responseMimeType: "application/json",
-//             responseSchema: zodToJsonSchema(resumePdfSchema)
-//         }
-//     })
-//     const jsonContent = JSON.parse(response.text)
-
-//     const pdfBuffer = await generateResumePdf(jsonContent.html);
-
-//     return pdfBuffer
-
-// }
 
 async function generateResumePdf({ resume, selfDescription, jobDescription }) {
     const resumePdfSchema = z.object({
         html: z.string().describe("Generate a resume in html format that can used to generate pdf via puppeteer package")
     });
 
-    const prompt = `
-You are an expert resume designer. Your task is to generate a highly professional, modern, and beautiful resume in raw HTML format based on the candidate's data.
+    const prompt = `You are an expert resume designer. Your task is to generate a highly professional, modern, and beautiful resume in raw HTML format based on the candidate's data.
 
 CANDIDATE DATA:
 - Resume Data: ${typeof resume === 'object' ? JSON.stringify(resume) : resume}
@@ -231,18 +203,112 @@ The response MUST be a strict, valid JSON object following the provided schema. 
 
         const responseText = typeof response.text === 'function' ? response.text() : response.text;
         const jsonContent = JSON.parse(responseText);
-
-        // 🟢 FIXED: Changed 'generateResumePdf' to your actual PDF converter function (e.g., generatePdf)
-        // to prevent the infinite execution stack loop
         const pdfBuffer = await generatePdffromHtml(jsonContent.html);
 
         return pdfBuffer;
 
     } catch (error) {
-        
+
         throw error;
     }
 }
 
 
-module.exports = { generateInterviewReport, generateResumePdf }
+async function startMockInterview({ title, jobDescription, skillGaps = [], technicalQuestion = [], behavioralQuestion = [], difficulty = "medium", focus = "mixed", totalQuestions = 5 }) {
+    const gapList = skillGaps.slice(0, 6).map((g) => `${g.skill} (${g.severity})`).join(", ") || "General role fundamentals"
+    const seedQuestions = (
+        focus === "technical"
+            ? technicalQuestion
+            : focus === "behavioral"
+                ? behavioralQuestion
+                : [...technicalQuestion.slice(0, 3), ...behavioralQuestion.slice(0, 2)]
+    ).slice(0, 5).map((q) => q.question).join("\n- ")
+
+    const prompt = `You are starting a realistic ${difficulty}-difficulty ${focus} chat-based mock interview (${totalQuestions} questions total).
+Role / Report Title: ${title}
+Job Description Summary: ${String(jobDescription || "").slice(0, 1200)}
+Candidate Skill Gaps: ${gapList}
+Seed topics you may draw inspiration from:
+- ${seedQuestions || "Core responsibilities in the job description"}
+
+Return a brief welcoming greeting (1-2 sentences) and a clear, concise first interview question (1 question only).`;
+
+    const schema = {
+        type: "OBJECT",
+        properties: {
+            greeting: { type: "STRING" },
+            firstQuestion: { type: "STRING" }
+        },
+        required: ["greeting", "firstQuestion"]
+    };
+
+    const response = await ai.models.generateContent({
+        model: "gemini-2.5-flash",
+        contents: prompt,
+        config: {
+            systemInstruction: "You are an encouraging yet rigorous senior interviewer conducting a realistic text-chat mock interview. Keep responses concise and natural.",
+            responseMimeType: "application/json",
+            responseSchema: schema
+        }
+    });
+
+    const responseText = typeof response.text === "function" ? response.text() : response.text;
+    return JSON.parse(responseText);
+}
+
+async function evaluateMockAnswer({ title, difficulty, focus, skillGaps = [], history = [], currentQuestion, candidateAnswer, nextQuestionNumber, totalQuestions, isLastQuestion }) {
+    const transcript = history
+        .slice(-8)
+        .map((m) => `${m.role === "interviewer" ? "Interviewer" : "Candidate"}: ${m.content}`)
+        .join("\n");
+
+    const gapList = skillGaps.slice(0, 6).map((g) => `${g.skill} (${g.severity})`).join(", ") || "General fundamentals";
+
+    const prompt = `You are evaluating a candidate's answer during a ${difficulty}-difficulty ${focus} chat mock interview.
+Role / Report Title: ${title}
+Skill Gaps to probe: ${gapList}
+Recent Transcript:
+${transcript}
+
+Current Question Asked: ${currentQuestion}
+Candidate's Answer: ${candidateAnswer}
+
+Tasks:
+1. Score the answer honestly from 0 to 10 (integer).
+2. Provide 1-3 specific strengths.
+3. Provide 1-3 concrete, actionable improvements.
+4. Provide a concise, strong sampleAnswer (2-4 sentences).
+${isLastQuestion
+        ? "5. This was the FINAL question. Set nextQuestion to empty string \"\" and write a brief, constructive closingSummary (2-3 sentences) covering overall readiness."
+        : `5. Write nextQuestion for question #${nextQuestionNumber} of ${totalQuestions}. Make it a natural follow-up or probe another important gap/topic from the role. Set closingSummary to empty string \"\".`}`;
+
+    const schema = {
+        type: "OBJECT",
+        properties: {
+            score: { type: "INTEGER" },
+            strengths: { type: "ARRAY", items: { type: "STRING" } },
+            improvements: { type: "ARRAY", items: { type: "STRING" } },
+            sampleAnswer: { type: "STRING" },
+            nextQuestion: { type: "STRING" },
+            closingSummary: { type: "STRING" }
+        },
+        required: ["score", "strengths", "improvements", "sampleAnswer", "nextQuestion", "closingSummary"]
+    };
+
+    const response = await ai.models.generateContent({
+        model: "gemini-2.5-flash",
+        contents: prompt,
+        config: {
+            systemInstruction: "You are a fair, sharp senior technical interviewer. Evaluate accurately without inflating weak answers.",
+            responseMimeType: "application/json",
+            responseSchema: schema
+        }
+    });
+
+    const responseText = typeof response.text === "function" ? response.text() : response.text;
+    const parsed = JSON.parse(responseText);
+    parsed.score = Math.max(0, Math.min(10, Math.round(Number(parsed.score) || 0)));
+    return parsed;
+}
+
+module.exports = { generateInterviewReport, generateResumePdf, startMockInterview, evaluateMockAnswer }

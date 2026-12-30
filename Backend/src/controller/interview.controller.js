@@ -1,7 +1,7 @@
+const mongoose = require("mongoose")
 const pdfParse = require("pdf-parse")
 const { generateInterviewReport, generateResumePdf } = require("../services/ai.service")
 const interviewReportModel = require('../models/interviewreport.model')
-const { application } = require("express")
 
 
 
@@ -10,32 +10,59 @@ const { application } = require("express")
  */
 
 async function interviewReportController(req, res) {
-    const resumeFile = req.file
-    const parsedData = await (new pdfParse.PDFParse(Uint8Array.from(req.file.buffer))).getText()
-    const resumeContent = await parsedData.text
+    try {
+        const { selfDescription = "", jobDescription = "" } = req.body || {}
+        const cleanJobDescription = String(jobDescription).trim()
+        const cleanSelfDescription = String(selfDescription).trim()
 
-    // const resumeContent = (await pdfParse(req.file.buffer)).text;
-    const { selfDescription, jobDescription } = req.body
+        if (!cleanJobDescription) {
+            return res.status(400).json({
+                message: "Job description is required"
+            })
+        }
 
+        if (!req.file && !cleanSelfDescription) {
+            return res.status(400).json({
+                message: "Either a resume PDF or a self description is required"
+            })
+        }
 
-    const interviewReportbyAI = await generateInterviewReport({
-        resume: resumeContent,
-        selfDescription,
-        jobDescription
-    })
+        let resumeContent = ""
+        if (req.file) {
+            if (req.file.mimetype !== "application/pdf") {
+                return res.status(400).json({
+                    message: "Only PDF resumes are supported"
+                })
+            }
+            const parsedData = await new pdfParse.PDFParse(new Uint8Array(req.file.buffer)).getText()
+            resumeContent = parsedData.text || ""
+        }
 
-    const interviewReport = await interviewReportModel.create({
-        user: req.user.id,
-        resume: resumeContent,
-        selfDescription,
-        jobDescription,
-        ...interviewReportbyAI
-    })
+        const interviewReportbyAI = await generateInterviewReport({
+            resume: resumeContent,
+            selfDescription: cleanSelfDescription,
+            jobDescription: cleanJobDescription
+        })
 
-    res.status(201).json({
-        message: "Report Generate successfully",
-        interviewReport
-    })
+        const interviewReport = await interviewReportModel.create({
+            user: req.user.id,
+            resume: resumeContent,
+            selfDescription: cleanSelfDescription,
+            jobDescription: cleanJobDescription,
+            ...interviewReportbyAI
+        })
+
+        return res.status(201).json({
+            message: "Report Generate successfully",
+            interviewReport
+        })
+    } catch (error) {
+        console.error("Error generating interview report:", error.message)
+        return res.status(500).json({
+            message: "Failed to generate interview report",
+            error: error.message
+        })
+    }
 }
 
 /**
@@ -43,20 +70,37 @@ async function interviewReportController(req, res) {
  */
 
 async function getinterviewReportbyIdController(req, res) {
-    const { interviewId } = req.params;
+    try {
+        const { interviewId } = req.params;
 
-    const interviewReport = await interviewReportModel.findOne({ _id: interviewId, user: req.user.id })
+        if (!mongoose.Types.ObjectId.isValid(interviewId)) {
+            return res.status(400).json({
+                message: "Invalid report ID"
+            })
+        }
 
-    if (!interviewReport) {
-        res.status(404).json({
-            message: "Report not found"
+        const interviewReport = await interviewReportModel
+            .findOne({ _id: interviewId, user: req.user.id })
+            .select("-resume -selfDescription -jobDescription -__v")
+            .lean()
+
+        if (!interviewReport) {
+            return res.status(404).json({
+                message: "Report not found"
+            })
+        }
+
+        res.set("Cache-Control", "private, max-age=300, stale-while-revalidate=600")
+        return res.status(200).json({
+            message: "Interview Report found Successfully",
+            interviewReport
+        })
+    } catch (error) {
+        console.error("Error fetching interview report:", error.message)
+        return res.status(500).json({
+            message: "Failed to fetch interview report"
         })
     }
-
-    res.status(200).json({
-        message: "Interview Report found Successfully",
-        interviewReport
-    })
 }
 
 /**
@@ -64,45 +108,83 @@ async function getinterviewReportbyIdController(req, res) {
  */
 
 async function getAllInterviewReportController(req, res) {
+    try {
+        const rawPage = Number.parseInt(req.query.page, 10)
+        const rawLimit = Number.parseInt(req.query.limit, 10)
+        const page = Number.isFinite(rawPage) && rawPage > 0 ? rawPage : 1
+        const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(rawLimit, 50) : 12
+        const skip = (page - 1) * limit
 
-    const interviewReport = await interviewReportModel
-        .find({ user: req.user.id })
-        .sort({ createdAt: -1 })
-        .select("-resume -selfDescription -jobDescription -technicalQuestion -behavioralQuestion -skillGaps -preparationPlan -createdAt -updatedAt -__v");
+        const filter = { user: req.user.id }
 
-    res.status(200).json({
-        message: "Report fetched Successfully",
-        interviewReport
-    })
+        const [interviewReport, total] = await Promise.all([
+            interviewReportModel
+                .find(filter)
+                .sort({ createdAt: -1 })
+                .skip(skip)
+                .limit(limit)
+                .select("_id title matchScore createdAt")
+                .lean(),
+            interviewReportModel.countDocuments(filter)
+        ])
 
+        const totalPages = Math.ceil(total / limit) || 1
+        res.set("Cache-Control", "private, max-age=30, stale-while-revalidate=60")
+        return res.status(200).json({
+            message: "Report fetched Successfully",
+            interviewReport,
+            pagination: {
+                page,
+                limit,
+                total,
+                totalPages,
+                hasMore: page < totalPages
+            }
+        })
+    } catch (error) {
+        console.error("Error fetching interview reports:", error.message)
+        return res.status(500).json({
+            message: "Failed to fetch interview reports"
+        })
+    }
 }
 
 async function generateResumePdfController(req, res) {
-try{
-    const { interviewReportId } = req.params
-    const interviewReport = await interviewReportModel.findById(interviewReportId)
+    try {
+        const { interviewReportId } = req.params
 
-    if (!interviewReport) {
-        return res.status(404).json({
-            message: "Report not found"
-        })
-    }
+        if (!mongoose.Types.ObjectId.isValid(interviewReportId)) {
+            return res.status(400).json({
+                message: "Invalid report ID"
+            })
+        }
 
-    const { resume, selfDescription, jobDescription } = interviewReport
+        const interviewReport = await interviewReportModel
+            .findOne({ _id: interviewReportId, user: req.user.id })
+            .select("resume selfDescription jobDescription")
+            .lean()
 
-    const pdfBuffer = await generateResumePdf({ resume, selfDescription, jobDescription })
-    res.set({
-        "Content-Type": "application/pdf",
-        "Content-Disposition": `attachment; filename=resume_${interviewReportId}.pdf`
-    });
+        if (!interviewReport) {
+            return res.status(404).json({
+                message: "Report not found"
+            })
+        }
 
-    return res.send(pdfBuffer)
-    }catch(error){
-        console.error("❌ Backend Error:", error.message);
-        return res.status(500).json({ 
-            success: false, 
-            message: "Failed to generate PDF", 
-            error: error.message 
+        const { resume, selfDescription, jobDescription } = interviewReport
+
+        const pdfBuffer = await generateResumePdf({ resume, selfDescription, jobDescription })
+        res.set({
+            "Content-Type": "application/pdf",
+            "Content-Disposition": `attachment; filename=resume_${interviewReportId}.pdf`
+        });
+
+        return res.send(pdfBuffer)
+    } catch (error) {
+        console.error("Backend PDF Error:", error.message);
+        return res.status(500).json({
+            success: false,
+            message: "Failed to generate PDF",
+            error: error.message
         });
     }
 }
